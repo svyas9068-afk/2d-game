@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Filament Clepsydra</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #080e17;
+      color: #e8f2f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 22px;
+      background: radial-gradient(ellipse at 50% 0%, #142234 0, #080e17 64%);
+    }
+    main { width: min(100%, 1020px); }
+    .topline {
+      display: flex;
+      justify-content: space-between;
+      align-items: end;
+      gap: 16px;
+      margin: 0 2px 13px;
+    }
+    .eyebrow { color: #77d8d1; font-size: 11px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; }
+    h1 { font-size: clamp(22px, 4vw, 32px); margin: 5px 0 0; letter-spacing: -.04em; }
+    .subtitle { color: #8fa4b5; font-size: 13px; }
+    .game-shell {
+      overflow: hidden;
+      border: 1px solid #26394a;
+      border-radius: 15px;
+      background: #0c1521;
+      box-shadow: 0 26px 90px #0008, 0 0 0 1px #ffffff08 inset;
+    }
+    canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0a1320; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 24px;
+      align-items: center;
+      padding: 12px 17px;
+      border-top: 1px solid #1d2b39;
+      color: #a9bac6;
+      font-size: 12px;
+    }
+    .key {
+      display: inline-block;
+      min-width: 24px;
+      padding: 3px 6px;
+      margin-right: 4px;
+      border: 1px solid #3b5062;
+      border-radius: 5px;
+      background: #172433;
+      color: #e6f4f4;
+      text-align: center;
+      font-size: 10px;
+      font-weight: 800;
+    }
+    .hint { margin-left: auto; color: #6f8798; }
+    @media (max-width: 620px) {
+      body { padding: 12px; }
+      .topline { align-items: start; flex-direction: column; gap: 5px; }
+      .hint { width: 100%; margin-left: 0; }
+      .controls { gap: 9px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="topline">
+      <div>
+        <div class="eyebrow">Vacuum Works · Instrument Trials</div>
+        <h1>Filament Clepsydra</h1>
+      </div>
+      <div class="subtitle">Vacuum tube laboratories · Two-stage timing trial</div>
+    </header>
+    <section class="game-shell" aria-label="Filament Clepsydra game">
+      <canvas id="game" width="960" height="540" aria-label="Playable 2D platform game"></canvas>
+      <div class="controls">
+        <span><b class="key">A</b><b class="key">D</b> / <b class="key">←</b><b class="key">→</b> Move</span>
+        <span><b class="key">W</b> / <b class="key">↑</b> / <b class="key">Space</b> Jump</span>
+        <span><b class="key">E</b> Hold siphon · Tap gate</span>
+        <span><b class="key">R</b> Restart</span>
+        <span class="hint">Avoid hot anodes. Match the vessel and barrier phase.</span>
+      </div>
+    </section>
+  </main>
+  <script>
+    (() => {
+      "use strict";
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      const phaseNames = ["RED", "AMBER", "CYAN"];
+      const phaseColors = ["#ff6374", "#ffc45e", "#5ee7e0"];
+      const levels = [
+        {
+          name: "Level 1 · First Calibration",
+          objective: "Prime the siphon, then open the gate at the right phase.",
+          target: 62, targetPhase: 2,
+          platforms: [{x: 174, y: 390, w: 142, h: 16}, {x: 402, y: 348, w: 126, h: 16}, {x: 686, y: 390, w: 115, h: 16}],
+          hazards: [{x: 365, y: 450, w: 46, h: 20}, {x: 574, y: 450, w: 54, h: 20}],
+          siphon: {x: 477, y: 444}, gate: {x: 752, y: 374}, exitX: 912
+        },
+        {
+          name: "Level 2 · Split-Lane Pressure",
+          objective: "Two gates. Refill and retime the clepsydra at each siphon.",
+          target: 76, targetPhase: 1,
+          platforms: [{x: 132, y: 386, w: 124, h: 16}, {x: 294, y: 336, w: 116, h: 16}, {x: 482, y: 386, w: 126, h: 16}, {x: 665, y: 324, w: 120, h: 16}],
+          hazards: [{x: 258, y: 450, w: 44, h: 20}, {x: 432, y: 450, w: 48, h: 20}, {x: 621, y: 450, w: 45, h: 20}, {x: 802, y: 450, w: 53, h: 20}],
+          siphon: {x: 350, y: 444}, gate: {x: 500, y: 374}, secondSiphon: {x: 722, y: 444}, secondGate: {x: 832, y: 374}, exitX: 920
+        }
+      ];
+      const keys = new Set();
+      const player = {x: 72, y: 424, w: 25, h: 36, vx: 0, vy: 0, grounded: false, invulnerable: 0};
+      let levelIndex = 0, levelTime = 0, water = 0, lives = 3, unlocked = [false, false], state = "playing";
+      let message = "", messageTime = 0, lastTime = 0, jumpQueued = false, interactQueued = false;
+      const floorY = 470;
+      const level = () => levels[levelIndex];
+      const phaseIndex = () => Math.floor(levelTime / 2.4) % 3;
+      const near = (a, b, distance = 55) => Math.abs((a.x + a.w / 2) - b.x) < distance && Math.abs((a.y + a.h) - floorY) < 70;
+
+      function reset(startIndex = 0) {
+        levelIndex = startIndex;
+        levelTime = 0;
+        water = 0;
+        lives = 3;
+        unlocked = [false, false];
+        state = "playing";
+        player.x = 72; player.y = floorY - player.h; player.vx = 0; player.vy = 0;
+        player.grounded = true; player.invulnerable = 0;
+        message = ""; messageTime = 0;
+      }
+      function flash(text) { message = text; messageTime = 2.4; }
+      function distanceTo(gadget) { return Math.abs(player.x + player.w / 2 - gadget.x); }
+      function getCurrentGate() {
+        if (levelIndex === 1 && player.x > 565) return {gate: level().secondGate, siphon: level().secondSiphon, slot: 1};
+        return {gate: level().gate, siphon: level().siphon, slot: 0};
+      }
+      function unlockGate(slot, gate, siphon) {
+        if (unlocked[slot]) return;
+        const phase = phaseIndex();
+        if (Math.abs(water - level().target) <= 9 && phase === level().targetPhase) {
+          unlocked[slot] = true;
+          flash("GATE OPEN · pressure balanced");
+        } else if (Math.abs(water - level().target) > 9) {
+          flash("Vessel mismatch · target " + level().target + "%");
+        } else {
+          flash("Wrong barrier phase · wait for " + phaseNames[level().targetPhase]);
+        }
+      }
+      function endLevel() {
+        if (levelIndex === 0) {
+          reset(1);
+          flash("LEVEL 1 CLEAR · pressure is rising");
+        } else {
+          state = "won";
+        }
+      }
+      function update(dt) {
+        if (state !== "playing") return;
+        levelTime += dt;
+        if (messageTime > 0) messageTime -= dt;
+        if (player.invulnerable > 0) player.invulnerable -= dt;
+        water = Math.max(0, water - dt * 1.5);
+
+        const move = (keys.has("ArrowRight") || keys.has("d") ? 1 : 0) - (keys.has("ArrowLeft") || keys.has("a") ? 1 : 0);
+        player.vx = move * 230;
+        if (jumpQueued && player.grounded) {
+          player.vy = -480;
+          player.grounded = false;
+        }
+        jumpQueued = false;
+        const active = getCurrentGate();
+        if (keys.has("e") && distanceTo(active.siphon) < 58) water = Math.min(100, water + dt * 38);
+        if (interactQueued) {
+          if (distanceTo(active.gate) < 65 && Math.abs(player.y + player.h - floorY) < 65) unlockGate(active.slot, active.gate, active.siphon);
+          else if (distanceTo(active.siphon) < 58) flash("Siphon primed · release at " + level().target + "%");
+        }
+        interactQueued = false;
+
+        const oldY = player.y;
+        player.x += player.vx * dt;
+        player.x = Math.max(0, Math.min(W - player.w, player.x));
+        player.vy += 1050 * dt;
+        player.y += player.vy * dt;
+        player.grounded = false;
+        if (player.y + player.h >= floorY) {
+          player.y = floorY - player.h; player.vy = 0; player.grounded = true;
+        }
+        for (const p of level().platforms) {
+          if (player.vy >= 0 && oldY + player.h <= p.y + 3 && player.y + player.h >= p.y &&
+              player.x + player.w > p.x && player.x < p.x + p.w) {
+            player.y = p.y - player.h; player.vy = 0; player.grounded = true;
+          }
+        }
+        if (player.y > H + 40) hurt();
+        for (const hazard of level().hazards) {
+          if (player.x + player.w > hazard.x && player.x < hazard.x + hazard.w && player.y + player.h > hazard.y && player.y < hazard.y + hazard.h) hurt();
+        }
+        const gates = levelIndex === 0 ? [{...level().gate, slot: 0}] : [{...level().gate, slot: 0}, {...level().secondGate, slot: 1}];
+        for (const g of gates) {
+          const wallX = g.x - 8;
+          if (!unlocked[g.slot] && player.x + player.w > wallX && player.x < wallX + 16 && player.y + player.h > floorY - 112) {
+            if (player.vx > 0) player.x = wallX - player.w;
+            else if (player.vx < 0) player.x = wallX + 16;
+          }
+        }
+        if (player.x + player.w >= level().exitX && unlocked.every(Boolean)) endLevel();
+      }
+      function hurt() {
+        if (player.invulnerable > 0 || state !== "playing") return;
+        player.x = Math.max(30, player.x - 48);
+        player.y = floorY - player.h;
+        player.vx = 0; player.vy = 0; player.grounded = true;
+        player.invulnerable = 1.1;
+        water = Math.max(0, water - 16);
+        lives -= 1;
+        if (lives <= 0) {
+          state = "lost";
+          return;
+        }
+        flash("ANODE CONTACT · vessel pressure lost · " + lives + " suit charge" + (lives === 1 ? "" : "s") + " left");
+      }
+      function roundedRect(x, y, w, h, r, fill, stroke) {
+        ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+        if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
+      }
+      function text(str, x, y, size, color, weight = 600, align = "left") {
+        ctx.font = weight + " " + size + "px ui-sans-serif, system-ui, sans-serif";
+        ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(str, x, y);
+      }
+      function drawBackground() {
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, "#102438"); grad.addColorStop(.58, "#0b1725"); grad.addColorStop(1, "#101c28");
+        ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = "#23415355"; ctx.lineWidth = 1;
+        for (let x = 25; x < W; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 410); ctx.stroke(); }
+        for (let y = 44; y < 430; y += 42) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+        for (let i = 0; i < 7; i++) {
+          const x = 80 + i * 135;
+          ctx.fillStyle = "#152b3b"; ctx.fillRect(x, 78, 4, 56);
+          ctx.fillStyle = "#34566a"; ctx.fillRect(x - 7, 126, 18, 7);
+          ctx.save();
+          ctx.globalAlpha = .45 + Math.sin(levelTime * 2 + i) * .12;
+          ctx.shadowColor = i % 2 ? "#65d9df" : "#ffbd68";
+          ctx.shadowBlur = 12;
+          ctx.fillStyle = i % 2 ? "#65d9df" : "#ffbd68";
+          ctx.beginPath(); ctx.arc(x + 2, 91, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+        ctx.strokeStyle = "#477080"; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(0, 144); ctx.lineTo(W, 144); ctx.stroke();
+        ctx.strokeStyle = "#1b3444"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, 151); ctx.lineTo(W, 151); ctx.stroke();
+        for (let x = 105; x < W; x += 215) {
+          ctx.fillStyle = "#183140"; ctx.fillRect(x, 144, 9, 37);
+          ctx.fillStyle = "#385766"; ctx.fillRect(x - 5, 177, 19, 5);
+        }
+        ctx.fillStyle = "#162938"; ctx.fillRect(0, floorY, W, H - floorY);
+        ctx.fillStyle = "#305364"; ctx.fillRect(0, floorY, W, 4);
+        for (let x = 12; x < W; x += 38) {
+          ctx.fillStyle = "#203849"; ctx.fillRect(x, floorY + 13, 19, 3);
+          ctx.fillStyle = "#233e50"; ctx.fillRect(x + 7, floorY + 27, 21, 2);
+        }
+      }
+      function drawPlatform(p) {
+        roundedRect(p.x, p.y, p.w, p.h, 4, "#29485a", "#4d7484");
+        ctx.fillStyle = "#79d7d1"; ctx.fillRect(p.x + 5, p.y + 2, p.w - 10, 2);
+        ctx.fillStyle = "#183140"; ctx.fillRect(p.x + 10, p.y + p.h, p.w - 20, 12);
+      }
+      function drawHazard(h, index) {
+        const pulse = .65 + Math.sin(levelTime * 6 + index) * .17;
+        ctx.save();
+        ctx.globalAlpha = .18 + pulse * .16;
+        ctx.strokeStyle = "#ff8b79";
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 3; i++) {
+          const x = h.x + 8 + i * (h.w - 16) / 2;
+          const rise = (levelTime * 24 + i * 17 + index * 11) % 26;
+          ctx.beginPath();
+          ctx.moveTo(x, h.y - rise);
+          ctx.quadraticCurveTo(x + 7, h.y - rise - 5, x + 2, h.y - rise - 10);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.save(); ctx.globalAlpha = pulse;
+        ctx.shadowColor = "#ff5570"; ctx.shadowBlur = 16;
+        roundedRect(h.x, h.y, h.w, h.h, 5, "#a8324b", "#ff7180");
+        ctx.shadowBlur = 0;
+        for (let x = h.x + 7; x < h.x + h.w - 3; x += 12) {
+          ctx.fillStyle = "#ffd1b3"; ctx.fillRect(x, h.y + 5, 3, 10);
+        }
+        ctx.restore();
+      }
+      function drawSiphon(s, isActive) {
+        ctx.save();
+        ctx.strokeStyle = "#647d8b"; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(s.x, floorY); ctx.lineTo(s.x, floorY - 49); ctx.lineTo(s.x + 20, floorY - 49); ctx.stroke();
+        ctx.shadowColor = "#5ee7e0"; ctx.shadowBlur = isActive ? 19 : 8;
+        roundedRect(s.x - 10, floorY - 68, 28, 33, 7, "#102a36", isActive ? "#7af6e7" : "#477a83");
+        ctx.shadowBlur = 0;
+        const fillHeight = Math.max(3, water * .22);
+        ctx.fillStyle = "#237e82";
+        ctx.fillRect(s.x - 5, floorY - 38 - fillHeight, 18, fillHeight);
+        ctx.strokeStyle = "#8ff9ed"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(s.x - 5, floorY - 38 - fillHeight); ctx.lineTo(s.x + 13, floorY - 38 - fillHeight); ctx.stroke();
+        ctx.shadowColor = "#ffba62"; ctx.shadowBlur = 8;
+        ctx.strokeStyle = "#ffca76"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(s.x - 4, floorY - 57); ctx.quadraticCurveTo(s.x + 4, floorY - 49, s.x + 12, floorY - 57); ctx.stroke();
+        ctx.shadowBlur = 0;
+        const dropY = floorY - 33 + (levelTime * 56 % 22);
+        ctx.fillStyle = "#69f1e2";
+        ctx.shadowColor = "#5ee7e0"; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.ellipse(s.x + 20, dropY, 2.5, 4, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0;
+        text("CLEPSYDRA", s.x + 4, floorY - 79, 8, "#91afb9", 800, "center");
+        ctx.restore();
+      }
+      function drawGate(g, slot) {
+        const open = unlocked[slot];
+        ctx.save();
+        ctx.shadowColor = open ? "#65edce" : "#ff657c";
+        ctx.shadowBlur = 13;
+        ctx.fillStyle = open ? "#234e4b55" : "#281d2a";
+        ctx.strokeStyle = open ? "#76e5c4" : "#c15e70";
+        ctx.lineWidth = 3;
+        ctx.fillRect(g.x - 8, floorY - 112, 16, 112);
+        ctx.strokeRect(g.x - 8, floorY - 112, 16, 112);
+        ctx.shadowBlur = 0;
+        const phaseLight = phaseColors[phaseIndex()];
+        ctx.shadowColor = phaseLight; ctx.shadowBlur = 10;
+        ctx.fillStyle = phaseLight;
+        ctx.beginPath(); ctx.arc(g.x, floorY - 109, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0;
+        if (!open) for (let y = floorY - 100; y < floorY; y += 18) {
+          ctx.fillStyle = "#ff7080"; ctx.fillRect(g.x - 5, y, 10, 4);
+        }
+        text(open ? "OPEN" : "GATE", g.x, floorY - 122, 9, open ? "#9af4d3" : "#f08c9a", 800, "center");
+        ctx.restore();
+      }
+      function drawPlayer() {
+        if (player.invulnerable > 0 && Math.floor(levelTime * 15) % 2 === 0) return;
+        ctx.save();
+        ctx.shadowColor = "#69d7ff"; ctx.shadowBlur = 13;
+        roundedRect(player.x, player.y, player.w, player.h, 7, "#66bddd", "#c1f5ff");
+        ctx.shadowBlur = 0;
+        roundedRect(player.x + 4, player.y + 7, player.w - 8, 10, 4, "#183648", null);
+        ctx.fillStyle = "#f4ffff"; ctx.fillRect(player.x + 7, player.y + 10, 3, 3); ctx.fillRect(player.x + 16, player.y + 10, 3, 3);
+        ctx.fillStyle = "#41849d"; ctx.fillRect(player.x + 4, player.y + player.h - 4, 7, 4); ctx.fillRect(player.x + 15, player.y + player.h - 4, 7, 4);
+        ctx.restore();
+      }
+      function drawHUD() {
+        roundedRect(16, 14, W - 32, 90, 12, "#09131fdf", "#294355");
+        text(level().name, 34, 40, 16, "#eff8f8", 800);
+        text(level().objective, 34, 62, 11, "#91a9b8", 500);
+        text("SUIT CHARGE  " + "◆ ".repeat(lives).trim(), 590, 45, 10, lives > 1 ? "#83e3d3" : "#ff8490", 800, "right");
+        const phase = phaseIndex();
+        roundedRect(733, 26, 192, 62, 9, "#101e2b", "#304858");
+        text("BARRIER PHASE", 747, 41, 9, "#7f99a9", 800);
+        ctx.fillStyle = phaseColors[phase]; ctx.beginPath(); ctx.arc(753, 66, 5, 0, Math.PI * 2); ctx.fill();
+        text("NOW " + phaseNames[phase], 766, 70, 10, phaseColors[phase], 800);
+        const progress = (levelTime % 7.2) / 7.2;
+        roundedRect(835, 61, 75, 8, 4, "#263746", null);
+        roundedRect(835, 61, 75 * progress, 8, 4, phaseColors[phase], null);
+        text("SYNC " + phaseNames[level().targetPhase], 747, 85, 9, phaseColors[level().targetPhase], 800);
+        const panelX = 25;
+        roundedRect(panelX, 118, 205, 88, 10, "#0b1723dc", "#284253");
+        text("VESSEL LEVEL", panelX + 14, 139, 9, "#829baa", 800);
+        text(Math.round(water) + "%", panelX + 187, 142, 17, "#dff9f3", 800, "right");
+        const barX = panelX + 14, barY = 151, barW = 176;
+        roundedRect(barX, barY, barW, 10, 5, "#243543", null);
+        roundedRect(barX, barY, barW * water / 100, 10, 5, "#58d8ca", null);
+        const targetX = barX + barW * level().target / 100;
+        ctx.strokeStyle = "#fff1a1"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(targetX, barY - 4); ctx.lineTo(targetX, barY + 14); ctx.stroke();
+        text("TARGET " + level().target + "%  ·  TOLERANCE ±9", panelX + 14, 181, 9, "#a3b6c0", 700);
+        text(levelIndex === 0 ? "GATE  " + (unlocked[0] ? "✓" : "LOCKED") : "GATES  " + (unlocked[0] ? "✓" : "1") + "  /  " + (unlocked[1] ? "✓" : "2"), panelX + 14, 197, 9, "#75dace", 800);
+        if (messageTime > 0) {
+          const width = Math.min(580, ctx.measureText(message).width + 54);
+          roundedRect((W - width) / 2, 114, width, 34, 8, "#102d38ee", "#4aa9a2");
+          text(message, W / 2, 136, 12, "#d6fff5", 800, "center");
+        }
+      }
+      function drawInstructions() {
+        const active = getCurrentGate();
+        if (distanceTo(active.siphon) < 83 && !unlocked[active.slot]) {
+          roundedRect(active.siphon.x - 92, 405, 190, 26, 7, "#0b1823e8", "#355261");
+          text("HOLD E  ·  PRIME VESSEL", active.siphon.x + 3, 422, 9, "#c1e9e3", 800, "center");
+        } else if (distanceTo(active.gate) < 86 && !unlocked[active.slot]) {
+          roundedRect(active.gate.x - 85, 405, 170, 26, 7, "#0b1823e8", "#355261");
+          text("TAP E  ·  TEST GATE", active.gate.x, 422, 9, "#ffd6a2", 800, "center");
+        }
+      }
+      function drawOverlay(title, detail, action) {
+        ctx.fillStyle = "#050b12c9"; ctx.fillRect(0, 0, W, H);
+        roundedRect(245, 174, 470, 190, 18, "#102131", "#477084");
+        text(title, W / 2, 231, 30, "#f1fbfb", 850, "center");
+        text(detail, W / 2, 269, 13, "#a9c0ca", 500, "center");
+        roundedRect(365, 296, 230, 42, 10, "#1a5557", "#64d6c6");
+        text(action, W / 2, 323, 12, "#e5fffa", 800, "center");
+      }
+      function draw() {
+        drawBackground();
+        for (const p of level().platforms) drawPlatform(p);
+        level().hazards.forEach(drawHazard);
+        drawSiphon(level().siphon, distanceTo(level().siphon) < 58);
+        drawGate(level().gate, 0);
+        if (levelIndex === 1) {
+          drawSiphon(level().secondSiphon, distanceTo(level().secondSiphon) < 58);
+          drawGate(level().secondGate, 1);
+        }
+        const exit = level().exitX;
+        ctx.fillStyle = unlocked.every(Boolean) ? "#5ee7b6" : "#354c5b";
+        ctx.fillRect(exit, floorY - 82, 9, 82);
+        ctx.fillStyle = "#c5f8e9"; ctx.fillRect(exit - 8, floorY - 84, 25, 4);
+        text("EXIT", exit + 5, floorY - 94, 9, "#9edacb", 800, "center");
+        drawPlayer(); drawHUD(); drawInstructions();
+        if (state === "won") drawOverlay("TRIAL COMPLETE", "Both levels cleared. The clepsydra is calibrated.", "Press R to play again");
+        if (state === "lost") drawOverlay("SUIT OVERHEATED", "The anodes drained all suit charge. Calibrate again and avoid contact.", "Press R to restart");
+      }
+      function frame(now) {
+        const dt = Math.min(.033, (now - lastTime) / 1000 || 0);
+        lastTime = now;
+        update(dt);
+        draw();
+        requestAnimationFrame(frame);
+      }
+      window.addEventListener("keydown", event => {
+        const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", " ", "ArrowDown"].includes(event.key)) event.preventDefault();
+        if (!keys.has(key) && [" ", "ArrowUp", "w"].includes(key)) jumpQueued = true;
+        if (!keys.has(key) && key === "e") interactQueued = true;
+        keys.add(key);
+        if (key === "r") reset();
+      });
+      window.addEventListener("keyup", event => keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key));
+      canvas.addEventListener("pointerdown", event => {
+        const rect = canvas.getBoundingClientRect();
+        const x = (event.clientX - rect.left) * W / rect.width;
+        const y = (event.clientY - rect.top) * H / rect.height;
+        if (state !== "playing") { reset(); return; }
+        const active = getCurrentGate();
+        if (Math.abs(x - active.siphon.x) < 45 && y > 320 && distanceTo(active.siphon) < 58) {
+          water = Math.min(100, water + 8);
+          flash("Siphon pulse · " + Math.round(water) + "%");
+        } else if (Math.abs(x - active.gate.x) < 50 && y > 300 &&
+                   distanceTo(active.gate) < 65 && Math.abs(player.y + player.h - floorY) < 65) {
+          unlockGate(active.slot, active.gate, active.siphon);
+        }
+      });
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
