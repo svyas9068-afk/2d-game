@@ -60,11 +60,17 @@ const player = {
   tilt: 0,
 };
 
-// Offscreen static backdrop cache (wall panels, heavy beams, mezzanine structure, brushed textures)
+// Offscreen static backdrop cache (wall panels, heavy beams, ceiling vault)
 const backdropCanvas = document.createElement("canvas");
 backdropCanvas.width = WIDTH;
 backdropCanvas.height = HEIGHT;
 const bctx = backdropCanvas.getContext("2d");
+
+// Offscreen mid-ground metallic mezzanine cache (drawn IN FRONT of recessed vacuum tubes for depth)
+const mezzanineCanvas = document.createElement("canvas");
+mezzanineCanvas.width = WIDTH;
+mezzanineCanvas.height = HEIGHT;
+const mctx = mezzanineCanvas.getContext("2d");
 
 // Background bank of recessed borosilicate vacuum tubes
 const backVessels = [
@@ -400,17 +406,6 @@ function buildStaticBackdrop() {
   drawCable(bctx, 76, 174, 134, 224, 238, 196, 2.4);
   drawCable(bctx, 884, 174, 826, 224, 722, 196, 2.4);
 
-  // Distant recessed central mezzanine bridge (behind player, adding depth)
-  drawMezzanine(bctx, 228, 288, 504, 15, true, 22);
-
-  // Left & Right upper metallic mezzanine decks
-  drawMezzanine(bctx, 0, 192, 248, 16, true, 24);
-  drawMezzanine(bctx, WIDTH - 248, 192, 248, 16, true, 24);
-
-  // Analog pressure gauges mounted on side mezzanine stanchions
-  drawAnalogGauge(bctx, 212, 234, 12, -2.1);
-  drawAnalogGauge(bctx, WIDTH - 212, 234, 12, -0.7);
-
   // Side copper busbar pipes descending toward the lower gantry
   const pipePositions = [108, 122, WIDTH - 122, WIDTH - 108];
   for (const px of pipePositions) {
@@ -422,6 +417,18 @@ function buildStaticBackdrop() {
     bctx.fillStyle = copper;
     bctx.fillRect(px - 3, 208, 6, DECK_Y - 208);
   }
+
+  // Mid-ground metallic mezzanine platforms rendered in front of recessed vacuum vessels
+  // Distant central mezzanine bridge (glowing hero tungsten coils shine right through the railing)
+  drawMezzanine(mctx, 228, 288, 504, 15, true, 22);
+
+  // Left & Right upper metallic mezzanine decks
+  drawMezzanine(mctx, 0, 192, 248, 16, true, 24);
+  drawMezzanine(mctx, WIDTH - 248, 192, 248, 16, true, 24);
+
+  // Analog pressure gauges mounted under side mezzanine decks
+  drawAnalogGauge(mctx, 212, 234, 12, -2.1);
+  drawAnalogGauge(mctx, WIDTH - 212, 234, 12, -0.7);
 }
 
 buildStaticBackdrop();
@@ -1511,7 +1518,7 @@ function draw() {
     ctx.translate((Math.random() - 0.5) * power * 2, (Math.random() - 0.5) * power * 2);
   }
 
-  // 1. Static industrial chamber walls, ceiling truss, steel columns & mezzanines
+  // 1. Static industrial chamber walls, ceiling truss & steel columns
   ctx.drawImage(backdropCanvas, 0, 0);
 
   // 2. Background bank of glowing tungsten filament glass vessels
@@ -1519,33 +1526,36 @@ function draw() {
     drawTungstenVessel(vessel, false);
   }
 
-  // 3. Soft volumetric tungsten light shafts sweeping downward
+  // 3. Mid-ground metallic mezzanine catwalks & railings spanning in front of recessed vessels
+  ctx.drawImage(mezzanineCanvas, 0, 0);
+
+  // 4. Soft volumetric tungsten light shafts sweeping downward
   drawVolumetricLightShafts();
 
-  // 4. Elevated side service platforms & indicator bulbs
+  // 5. Elevated side service platforms & indicator bulbs
   drawSideServicePlatforms();
 
-  // 5. Rising ionized dust motes
+  // 6. Rising ionized dust motes
   drawMotes();
 
-  // 6. Occasional laboratory electric arc wisp
+  // 7. Occasional laboratory electric arc wisp
   drawElectricArc(activeArc);
 
-  // 7. Foreground flanking power-bank vacuum vessels
+  // 8. Foreground flanking power-bank vacuum vessels
   for (const vessel of sideVessels) {
     drawTungstenVessel(vessel, true);
   }
 
-  // 8. Lower metallic gantry platform with dynamic reflections & guide rail
+  // 9. Lower metallic gantry platform with dynamic reflections & guide rail
   drawLowerMetallicDeck();
 
-  // 9. Gameplay entities & particles
+  // 10. Gameplay entities & particles
   drawCores();
   drawObstacles();
   drawPlayer();
   drawParticles();
 
-  // 10. Cinematic dark laboratory vignette & surge/fault overlays
+  // 11. Cinematic dark laboratory vignette & surge/fault overlays
   drawVignetteAndFlash();
 
   ctx.restore();
