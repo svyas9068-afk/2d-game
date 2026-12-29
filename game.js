@@ -732,7 +732,10 @@ function updateAmbient(delta) {
   }
   clepsydra.displayLevel += (clepsydra.level - clepsydra.displayLevel) * Math.min(1, delta * 8);
   if (clepsydraElement) {
-    clepsydraElement.textContent = `${Math.round(clepsydra.displayLevel * 100)}%`;
+    const pct = Math.round(clepsydra.displayLevel * 100);
+    clepsydraElement.textContent = `${pct}%`;
+    clepsydraElement.style.color =
+      pct <= 25 ? "#ff7352" : pct >= 60 && pct <= 85 ? "#5ce1d6" : "#ffe3b0";
   }
 
   for (let i = particles.length - 1; i >= 0; i--) {
@@ -2119,18 +2122,63 @@ function drawClepsydraMeter() {
   ctx.fillStyle = "rgba(255, 248, 234, 0.22)";
   ctx.fillRect(x + 3.5, y + 6, 3, h - 12);
 
-  // Brass graduated tick marks (25%, 50%, 75%)
-  ctx.strokeStyle = "rgba(255, 214, 152, 0.55)";
-  ctx.lineWidth = 1;
-  for (const frac of [0.25, 0.5, 0.75]) {
+  // Optimal target zone bracket (60% - 85%) on right side of vessel
+  const targetMinY = y + h * (1 - 0.85);
+  const targetMaxY = y + h * (1 - 0.60);
+  const inOptimal = level >= 0.6 && level <= 0.85;
+  const isCritical = level <= 0.25;
+  const isPeak = level > 0.85;
+
+  ctx.fillStyle = inOptimal
+    ? "rgba(92, 225, 214, 0.28)"
+    : "rgba(92, 225, 214, 0.1)";
+  ctx.fillRect(x + w + 2, targetMinY, 4, targetMaxY - targetMinY);
+  ctx.strokeStyle = inOptimal ? "#5ce1d6" : "rgba(92, 225, 214, 0.48)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(x + w + 2, targetMinY);
+  ctx.lineTo(x + w + 8, targetMinY);
+  ctx.lineTo(x + w + 8, targetMaxY);
+  ctx.lineTo(x + w + 2, targetMaxY);
+  ctx.stroke();
+
+  // Percentage graduated tick marks & labels (25%, 50%, 75%, 100%)
+  ctx.font = "700 8px 'Segoe UI', Inter, sans-serif";
+  ctx.textAlign = "right";
+  for (const frac of [0.25, 0.5, 0.75, 1.0]) {
     const ty = y + h * (1 - frac);
+    const isTarget = frac === 0.75;
+    const isMin = frac === 0.25;
+    ctx.strokeStyle = isTarget
+      ? "#5ce1d6"
+      : isMin
+        ? "rgba(255, 100, 68, 0.85)"
+        : "rgba(255, 214, 152, 0.55)";
+    ctx.lineWidth = isTarget || isMin ? 1.4 : 1;
     ctx.beginPath();
-    ctx.moveTo(x - 4, ty);
+    ctx.moveTo(x - 5, ty);
     ctx.lineTo(x + 4, ty);
     ctx.moveTo(x + w - 4, ty);
-    ctx.lineTo(x + w + 4, ty);
+    ctx.lineTo(x + w + (isTarget ? 10 : 4), ty);
     ctx.stroke();
+
+    ctx.fillStyle = isTarget
+      ? "#7df7ee"
+      : isMin
+        ? "#ff8a6b"
+        : "rgba(255, 222, 172, 0.72)";
+    ctx.fillText(`${Math.round(frac * 100)}`, x - 7, ty + 2.5);
   }
+
+  // Target marker pointer triangle at 75%
+  const tgtY = y + h * (1 - 0.75);
+  ctx.fillStyle = inOptimal ? "#5ce1d6" : "rgba(92, 225, 214, 0.72)";
+  ctx.beginPath();
+  ctx.moveTo(x + w + 10, tgtY);
+  ctx.lineTo(x + w + 16, tgtY - 3.5);
+  ctx.lineTo(x + w + 16, tgtY + 3.5);
+  ctx.closePath();
+  ctx.fill();
 
   // Top & bottom machined brass caps
   ctx.fillStyle = "#c9944c";
@@ -2148,11 +2196,23 @@ function drawClepsydraMeter() {
     ctx.fill();
   }
 
-  // Compact numeric label below vessel
-  ctx.fillStyle = isLow ? "#ff8866" : "#ffe0a6";
+  // Percentage readout + trend arrow & zone status badge
+  const trendArrow = clepsydra.refillFlash > 0.12 ? " ▲" : state === "playing" ? " ▼" : "";
+  ctx.fillStyle = isCritical ? "#ff7b5e" : inOptimal ? "#7df7ee" : isPeak ? "#fff0b3" : "#ffe0a6";
   ctx.font = "800 10px 'Segoe UI', Inter, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(`${Math.round(level * 100)}%`, x + w / 2, y + h + 24);
+  ctx.fillText(`${Math.round(level * 100)}%${trendArrow}`, x + w / 2, y + h + 22);
+
+  const badgeText = isCritical ? "LOW" : inOptimal ? "OPTIMAL" : isPeak ? "PEAK" : "NOMINAL";
+  ctx.font = "700 7.5px 'Segoe UI', Inter, sans-serif";
+  ctx.fillStyle = isCritical
+    ? `rgba(255, 110, 78, ${pulse})`
+    : inOptimal
+      ? "#5ce1d6"
+      : isPeak
+        ? "#ffd388"
+        : "rgba(255, 224, 166, 0.7)";
+  ctx.fillText(badgeText, x + w / 2, y + h + 33);
 
   ctx.restore();
 }
