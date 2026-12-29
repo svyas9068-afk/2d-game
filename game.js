@@ -49,6 +49,24 @@ let obstacles = [];
 let cores = [];
 let particles = [];
 let embers = [];
+let platforms = [];
+
+function createPlatforms() {
+  return [
+    // Solid metallic platforms (comfortably reachable from DECK_Y = 476)
+    { x: 165, y: 392, w: 145, h: 14, type: "solid" },
+    { x: 650, y: 392, w: 145, h: 14, type: "solid" },
+    { x: 390, y: 308, w: 180, h: 14, type: "solid" },
+
+    // Temporary condenser platforms (shake when stepped on, collapse, then respawn)
+    { x: 325, y: 356, w: 105, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
+    { x: 530, y: 356, w: 105, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
+    { x: 210, y: 242, w: 110, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
+    { x: 640, y: 242, w: 110, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
+  ];
+}
+
+platforms = createPlatforms();
 
 const player = {
   x: WIDTH / 2,
@@ -468,6 +486,7 @@ function resetGame() {
   cores = [];
   particles = [];
   embers = [];
+  platforms = createPlatforms();
   player.x = WIDTH / 2;
   player.y = DECK_Y - player.feetOffset;
   player.vx = 0;
@@ -722,10 +741,49 @@ function tryJump() {
   playJumpSound();
 }
 
+function updatePlatforms(delta) {
+  for (const p of platforms) {
+    if (p.type !== "temp") continue;
+    if (p.state === "shaking") {
+      p.timer -= delta;
+      p.shakeX = Math.sin(ambientTime * 68) * 3.2;
+      if (Math.random() < delta * 18) {
+        embers.push({
+          x: p.x + Math.random() * p.w,
+          y: p.y + p.h,
+          vx: (Math.random() - 0.5) * 36,
+          vy: 20 + Math.random() * 40,
+          life: 0.28,
+          maxLife: 0.28,
+          size: 2,
+          color: "#ff9d3b",
+        });
+      }
+      if (p.timer <= 0) {
+        p.state = "broken";
+        p.respawnTimer = 2.8;
+        p.shakeX = 0;
+        createBurst(p.x + p.w / 2, p.y + p.h / 2, "#ff7b3b", 14, 0.85);
+        playTone(140, 0.14, "sawtooth", 0.022, 65);
+      }
+    } else if (p.state === "broken") {
+      p.respawnTimer -= delta;
+      if (p.respawnTimer <= 0) {
+        p.state = "solid";
+        p.timer = 0;
+        p.respawnTimer = 0;
+        createBurst(p.x + p.w / 2, p.y + p.h / 2, "#5ce1d6", 8, 0.5);
+      }
+    }
+  }
+}
+
 function updateGameplay(delta) {
   elapsed += delta;
   spawnTimer -= delta;
   coreTimer -= delta;
+
+  updatePlatforms(delta);
 
   let dir = 0;
   if (keys.has("ArrowLeft") || keys.has("a")) dir -= 1;
@@ -744,19 +802,54 @@ function updateGameplay(delta) {
     Math.min(ARENA_RIGHT - player.width / 2, player.x)
   );
 
-  // Jump & gravity physics
-  if (!player.grounded) {
-    player.vy += player.gravity * delta;
-    player.y += player.vy * delta;
-    if (player.y >= DECK_Y - player.feetOffset) {
-      player.y = DECK_Y - player.feetOffset;
-      player.vy = 0;
-      player.grounded = true;
+  // Jump, gravity & one-way platform collision detection
+  const wasGrounded = player.grounded;
+  const prevBottom = player.y + player.feetOffset;
+
+  player.vy += player.gravity * delta;
+  player.y += player.vy * delta;
+  const newBottom = player.y + player.feetOffset;
+
+  let landedOn = null;
+  if (player.vy >= 0) {
+    const footLeft = player.x - player.width * 0.36;
+    const footRight = player.x + player.width * 0.36;
+
+    for (const p of platforms) {
+      if (p.type === "temp" && p.state === "broken") continue;
+      if (footRight > p.x && footLeft < p.x + p.w && prevBottom <= p.y + 8 && newBottom >= p.y) {
+        player.y = p.y - player.feetOffset;
+        player.vy = 0;
+        landedOn = p;
+        break;
+      }
+    }
+  }
+
+  if (landedOn) {
+    player.grounded = true;
+    if (!wasGrounded) {
+      player.squashX = 1.18;
+      player.squashY = 0.84;
+      createBurst(player.x, landedOn.y - 2, landedOn.type === "temp" ? "#ffd38a" : "#b5c4d1", 6, 0.4);
+      playLandSound();
+    }
+    if (landedOn.type === "temp" && landedOn.state === "solid") {
+      landedOn.state = "shaking";
+      landedOn.timer = 0.85;
+    }
+  } else if (newBottom >= DECK_Y) {
+    player.y = DECK_Y - player.feetOffset;
+    player.vy = 0;
+    player.grounded = true;
+    if (!wasGrounded) {
       player.squashX = 1.18;
       player.squashY = 0.84;
       createBurst(player.x, DECK_Y - 2, "#b5c4d1", 6, 0.4);
       playLandSound();
     }
+  } else {
+    player.grounded = false;
   }
 
   // Smooth squash & stretch recovery
@@ -1722,6 +1815,87 @@ function drawVignetteAndFlash() {
   }
 }
 
+function drawPlatforms() {
+  for (const p of platforms) {
+    ctx.save();
+    if (p.type === "solid") {
+      // Drop shadow beneath solid steel platform
+      const sh = ctx.createLinearGradient(0, p.y + p.h, 0, p.y + p.h + 18);
+      sh.addColorStop(0, "rgba(0, 0, 0, 0.52)");
+      sh.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = sh;
+      ctx.fillRect(p.x, p.y + p.h, p.w, 18);
+
+      // Brushed gunmetal slab
+      const grad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+      grad.addColorStop(0, "#3b3833");
+      grad.addColorStop(0.35, "#23272f");
+      grad.addColorStop(1, "#12151a");
+      ctx.fillStyle = grad;
+      drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 3);
+      ctx.fill();
+
+      // Warm metallic top rim highlight
+      ctx.fillStyle = "rgba(255, 206, 138, 0.48)";
+      ctx.fillRect(p.x + 2, p.y, p.w - 4, 2);
+
+      // Brass end-caps & rivets
+      ctx.fillStyle = "#b88644";
+      ctx.fillRect(p.x, p.y, 6, p.h);
+      ctx.fillRect(p.x + p.w - 6, p.y, 6, p.h);
+      drawRivets(ctx, p.x + 16, p.y + p.h * 0.55, p.x + p.w - 16, Math.max(3, Math.floor(p.w / 36)), 1.4, "#c9944c");
+    } else if (p.state === "broken") {
+      // Faint recharging wireframe ghost
+      const progress = Math.max(0, Math.min(1, 1 - p.respawnTimer / 2.8));
+      ctx.strokeStyle = `rgba(92, 225, 214, ${0.18 + progress * 0.32})`;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 5]);
+      ctx.strokeRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+      ctx.setLineDash([]);
+    } else {
+      const px = p.x + (p.shakeX || 0);
+      const isShaking = p.state === "shaking";
+      const warningPulse = isShaking ? 0.65 + 0.35 * Math.sin(ambientTime * 36) : 0;
+
+      // Ambient glow under temporary condenser platform
+      ctx.fillStyle = isShaking
+        ? `rgba(255, 92, 52, ${0.24 * warningPulse})`
+        : "rgba(255, 178, 72, 0.16)";
+      ctx.fillRect(px - 4, p.y + p.h, p.w + 8, 12);
+
+      // Glass/energy condenser bar
+      const grad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+      if (isShaking) {
+        grad.addColorStop(0, `rgba(255, 180, 120, ${0.95 * warningPulse})`);
+        grad.addColorStop(1, "rgba(180, 48, 28, 0.85)");
+      } else {
+        grad.addColorStop(0, "rgba(255, 216, 140, 0.88)");
+        grad.addColorStop(0.5, "rgba(220, 134, 42, 0.72)");
+        grad.addColorStop(1, "rgba(92, 52, 18, 0.82)");
+      }
+      ctx.fillStyle = grad;
+      drawRoundedRect(ctx, px, p.y, p.w, p.h, 3);
+      ctx.fill();
+
+      // Diagonal hazard lattice
+      ctx.strokeStyle = isShaking ? "rgba(255, 240, 210, 0.65)" : "rgba(255, 242, 204, 0.32)";
+      ctx.lineWidth = 1;
+      for (let lx = px + 10; lx < px + p.w - 8; lx += 16) {
+        ctx.beginPath();
+        ctx.moveTo(lx, p.y + 1);
+        ctx.lineTo(lx + 8, p.y + p.h - 1);
+        ctx.stroke();
+      }
+
+      // Outer steel clamp brackets
+      ctx.fillStyle = "#2b2520";
+      ctx.fillRect(px, p.y - 1, 7, p.h + 2);
+      ctx.fillRect(px + p.w - 7, p.y - 1, 7, p.h + 2);
+    }
+    ctx.restore();
+  }
+}
+
 function draw() {
   ctx.save();
   if (shakeTime > 0) {
@@ -1759,6 +1933,9 @@ function draw() {
 
   // 9. Lower metallic gantry platform with dynamic reflections & guide rail
   drawLowerMetallicDeck();
+
+  // 9b. Elevated solid & temporary condenser platforms
+  drawPlatforms();
 
   // 10. Gameplay entities & particles
   drawCores();
