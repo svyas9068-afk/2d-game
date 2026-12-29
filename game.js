@@ -416,7 +416,7 @@ document.querySelectorAll("[data-direction]").forEach((button) => {
   const key = direction === "left" ? "ArrowLeft" : "ArrowRight";
 
   button.addEventListener("pointerdown", (event) => {
-    event.prevent.preventDefault();
+    event.preventDefault();
     button.setPointerCapture(event.pointerId);
     keys.add(key);
   });
