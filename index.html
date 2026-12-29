@@ -3,44 +3,54 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090d21" />
-    <title>Neon Dodger</title>
+    <meta name="theme-color" content="#0b0c0f" />
+    <title>Filament Lab</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main class="game-shell">
       <header class="topbar">
         <div>
-          <p class="eyebrow">ARCADE // 01</p>
-          <h1>Neon <span>Dodger</span></h1>
+          <p class="eyebrow">LAB // SECTOR 07</p>
+          <h1>Filament <span>Lab</span></h1>
         </div>
-        <button id="soundButton" class="icon-button" type="button" aria-label="Toggle sound">
-          <span id="soundIcon">♪</span>
-        </button>
+        <div class="topbar-actions">
+          <div class="lamp-indicator" aria-hidden="true">
+            <span class="lamp-dot"></span>
+            <span id="chamberStatus">STANDBY</span>
+          </div>
+          <button id="soundButton" class="icon-button" type="button" aria-label="Toggle sound">
+            <span id="soundIcon">♪</span>
+          </button>
+        </div>
       </header>
 
-      <section class="game-card" aria-label="Neon Dodger game">
+      <section class="game-card" aria-label="Filament Lab vacuum-tube laboratory game">
         <canvas id="gameCanvas" width="960" height="540">
           Your browser does not support HTML5 Canvas.
         </canvas>
 
         <div class="hud" aria-live="polite">
           <div class="stat">
-            <span>Score</span>
+            <span>Output</span>
             <strong id="score">0</strong>
           </div>
           <div class="stat">
-            <span>Best</span>
+            <span>Ampoules</span>
+            <strong id="coresCount">0</strong>
+          </div>
+          <div class="stat">
+            <span>Peak</span>
             <strong id="bestScore">0</strong>
           </div>
         </div>
 
         <div id="overlay" class="overlay">
           <div class="panel">
-            <p id="overlayLabel" class="eyebrow">SYSTEM READY</p>
-            <h2 id="overlayTitle">Neon Dodger</h2>
-            <p id="overlayText">Dodge the blocks and collect energy cores.</p>
-            <button id="startButton" type="button">Start Game</button>
+            <p id="overlayLabel" class="eyebrow">CHAMBER STANDBY</p>
+            <h2 id="overlayTitle">Filament Lab</h2>
+            <p id="overlayText">Pilot the arc rig along the lower gantry. Evade ruptured discharge cells and harvest glowing tungsten ampoules.</p>
+            <button id="startButton" type="button">Energize Chamber</button>
           </div>
         </div>
 
@@ -53,8 +63,8 @@
       </section>
 
       <footer>
-        <span><kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> to move</span>
-        <span><kbd>P</kbd> to pause</span>
+        <span><kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> to traverse gantry</span>
+        <span><kbd>P</kbd> to pause · <kbd>Enter</kbd> to energize</span>
       </footer>
     </main>
 

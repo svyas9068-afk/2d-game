@@ -2,7 +2,10 @@ const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
 
 const scoreElement = document.getElementById("score");
+const coresElement = document.getElementById("coresCount");
 const bestScoreElement = document.getElementById("bestScore");
+const chamberStatusElement = document.getElementById("chamberStatus");
+const lampIndicator = document.querySelector(".lamp-indicator");
 const overlay = document.getElementById("overlay");
 const overlayLabel = document.getElementById("overlayLabel");
 const overlayTitle = document.getElementById("overlayTitle");
@@ -14,73 +17,473 @@ const soundIcon = document.getElementById("soundIcon");
 
 const WIDTH = 960;
 const HEIGHT = 540;
+const DECK_Y = 476;
+const ARENA_LEFT = 82;
+const ARENA_RIGHT = WIDTH - 82;
+
 const keys = new Set();
 let animationId = 0;
 let state = "ready";
 let score = 0;
-let bestScore = Number(localStorage.getItem("neon-dodger-best") || 0);
+let ampoulesCollected = 0;
+let bestScore = Number(
+  localStorage.getItem("filament-lab-best") ||
+    localStorage.getItem("neon-dodger-best") ||
+    0
+);
 let elapsed = 0;
+let ambientTime = 0;
 let spawnTimer = 0;
-let coreTimer = 0;
+let coreTimer = 0.8;
 let soundEnabled = true;
 let lastTime = 0;
-let stars = [];
+let surgeBoost = 0;
+let faultFlash = 0;
+let shakeTime = 0;
+let shakeIntensity = 0;
+let arcTimer = 1.6;
+let activeArc = null;
+
+let motes = [];
 let obstacles = [];
 let cores = [];
 let particles = [];
+let embers = [];
 
 const player = {
   x: WIDTH / 2,
-  y: HEIGHT - 72,
-  width: 46,
-  height: 46,
-  speed: 420,
+  y: DECK_Y - 22,
+  width: 48,
+  height: 38,
+  speed: 440,
+  vx: 0,
+  tilt: 0,
 };
 
-bestScoreElement.textContent = bestScore;
+// Offscreen static backdrop cache (wall panels, heavy beams, mezzanine structure, brushed textures)
+const backdropCanvas = document.createElement("canvas");
+backdropCanvas.width = WIDTH;
+backdropCanvas.height = HEIGHT;
+const bctx = backdropCanvas.getContext("2d");
 
-function createStars() {
-  stars = Array.from({ length: 90 }, () => ({
+// Background bank of recessed borosilicate vacuum tubes
+const backVessels = [
+  { x: 158, top: 82, bottom: 398, w: 38, coils: 7, phase: 0.4, intensity: 0.72, depth: "far" },
+  { x: 318, top: 68, bottom: 422, w: 56, coils: 9, phase: 1.7, intensity: 0.88, depth: "mid" },
+  { x: 480, top: 48, bottom: 444, w: 86, coils: 11, phase: 2.9, intensity: 1.0, depth: "hero" },
+  { x: 642, top: 68, bottom: 422, w: 56, coils: 9, phase: 4.1, intensity: 0.88, depth: "mid" },
+  { x: 802, top: 82, bottom: 398, w: 38, coils: 7, phase: 5.3, intensity: 0.72, depth: "far" },
+];
+
+// Foreground flanking power-bank vacuum vessels acting as arena walls
+const sideVessels = [
+  { x: 44, top: 58, bottom: 478, w: 54, coils: 12, phase: 0.9, side: -1 },
+  { x: WIDTH - 44, top: 58, bottom: 478, w: 54, coils: 12, phase: 3.6, side: 1 },
+];
+
+// Small mounted status bulbs on elevated side platforms
+const sideBulbs = [
+  { x: 118, y: 342, phase: 0.2 },
+  { x: 146, y: 342, phase: 2.1 },
+  { x: WIDTH - 146, y: 342, phase: 1.3 },
+  { x: WIDTH - 118, y: 342, phase: 3.8 },
+];
+
+bestScoreElement.textContent = bestScore;
+coresElement.textContent = "0";
+
+function setChamberStatus(mode, text) {
+  chamberStatusElement.textContent = text;
+  lampIndicator.classList.remove("live", "fault");
+  if (mode === "live") lampIndicator.classList.add("live");
+  else if (mode === "fault") lampIndicator.classList.add("fault");
+}
+
+function drawRoundedRect(target, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  target.beginPath();
+  target.moveTo(x + radius, y);
+  target.lineTo(x + w - radius, y);
+  target.quadraticCurveTo(x + w, y, x + w, y + radius);
+  target.lineTo(x + w, y + h - radius);
+  target.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  target.lineTo(x + radius, y + h);
+  target.quadraticCurveTo(x, y + h, x, y + h - radius);
+  target.lineTo(x, y + radius);
+  target.quadraticCurveTo(x, y, x + radius, y);
+  target.closePath();
+}
+
+function drawRivets(target, x1, y, x2, count, radius = 1.6, color = "#5f5242") {
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const rx = x1 + (x2 - x1) * t;
+    target.fillStyle = "rgba(0, 0, 0, 0.55)";
+    target.beginPath();
+    target.arc(rx + 0.6, y + 0.7, radius, 0, Math.PI * 2);
+    target.fill();
+    target.fillStyle = color;
+    target.beginPath();
+    target.arc(rx, y, radius, 0, Math.PI * 2);
+    target.fill();
+    target.fillStyle = "rgba(255, 224, 178, 0.35)";
+    target.beginPath();
+    target.arc(rx - radius * 0.35, y - radius * 0.35, radius * 0.42, 0, Math.PI * 2);
+    target.fill();
+  }
+}
+
+function drawCable(target, x1, y1, cx, cy, x2, y2, thickness = 3) {
+  target.save();
+  target.strokeStyle = "#060709";
+  target.lineWidth = thickness + 2;
+  target.lineCap = "round";
+  target.beginPath();
+  target.moveTo(x1, y1);
+  target.quadraticCurveTo(cx, cy, x2, y2);
+  target.stroke();
+
+  target.strokeStyle = "#1c1f25";
+  target.lineWidth = thickness;
+  target.stroke();
+
+  target.strokeStyle = "rgba(255, 175, 92, 0.16)";
+  target.lineWidth = 1;
+  target.beginPath();
+  target.moveTo(x1, y1 - thickness * 0.3);
+  target.quadraticCurveTo(cx, cy - thickness * 0.3, x2, y2 - thickness * 0.3);
+  target.stroke();
+  target.restore();
+}
+
+function drawIBeamColumn(target, x, w, top, bottom) {
+  const grad = target.createLinearGradient(x - w / 2, 0, x + w / 2, 0);
+  grad.addColorStop(0, "#121418");
+  grad.addColorStop(0.22, "#242830");
+  grad.addColorStop(0.5, "#15181e");
+  grad.addColorStop(0.78, "#2a2826");
+  grad.addColorStop(1, "#0d0f12");
+  target.fillStyle = grad;
+  target.fillRect(x - w / 2, top, w, bottom - top);
+
+  // Inner recessed channel
+  target.fillStyle = "rgba(0, 0, 0, 0.36)";
+  target.fillRect(x - w * 0.24, top, w * 0.48, bottom - top);
+
+  // Edge highlights catching warm ambient light
+  target.fillStyle = "rgba(255, 178, 92, 0.12)";
+  target.fillRect(x - w / 2, top, 1.5, bottom - top);
+  target.fillRect(x + w / 2 - 1.5, top, 1.5, bottom - top);
+
+  // Horizontal gusset rings + rivets
+  for (let y = top + 36; y < bottom - 20; y += 78) {
+    target.fillStyle = "#1a1d23";
+    target.fillRect(x - w / 2 - 3, y, w + 6, 10);
+    target.fillStyle = "rgba(255, 198, 125, 0.15)";
+    target.fillRect(x - w / 2 - 3, y, w + 6, 1.2);
+    target.fillStyle = "rgba(0, 0, 0, 0.5)";
+    target.fillRect(x - w / 2 - 3, y + 9, w + 6, 1.5);
+    drawRivets(target, x - w / 2 + 2, y + 5, x + w / 2 - 2, 2, 1.3, "#6d5b46");
+  }
+}
+
+function drawMezzanine(target, x, y, w, h, hasRailing = true, railHeight = 24) {
+  // Cast shadow beneath platform
+  const shadow = target.createLinearGradient(0, y + h, 0, y + h + 26);
+  shadow.addColorStop(0, "rgba(0, 0, 0, 0.55)");
+  shadow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  target.fillStyle = shadow;
+  target.fillRect(x, y + h, w, 26);
+
+  // Support diagonal trusses underneath
+  target.strokeStyle = "#1a1c22";
+  target.lineWidth = 3;
+  for (let tx = x + 16; tx < x + w - 24; tx += 44) {
+    target.beginPath();
+    target.moveTo(tx, y + h);
+    target.lineTo(tx + 22, y + h + 18);
+    target.lineTo(tx + 44, y + h);
+    target.stroke();
+  }
+
+  // Main deck slab
+  const deckGrad = target.createLinearGradient(0, y, 0, y + h);
+  deckGrad.addColorStop(0, "#312c27");
+  deckGrad.addColorStop(0.28, "#22252c");
+  deckGrad.addColorStop(0.75, "#15171c");
+  deckGrad.addColorStop(1, "#0d0e11");
+  target.fillStyle = deckGrad;
+  target.fillRect(x, y, w, h);
+
+  // Warm metallic top rim reflection
+  target.fillStyle = "rgba(255, 198, 128, 0.34)";
+  target.fillRect(x, y, w, 1.6);
+
+  // Recessed side grate slots
+  target.fillStyle = "rgba(0, 0, 0, 0.45)";
+  for (let sx = x + 10; sx < x + w - 16; sx += 26) {
+    target.fillRect(sx, y + 5, 18, h - 10);
+  }
+
+  // Riveted plate strips
+  drawRivets(target, x + 8, y + h * 0.5, x + w - 8, Math.max(3, Math.floor(w / 42)), 1.3, "#736049");
+
+  // Guardrail
+  if (hasRailing) {
+    target.strokeStyle = "#262830";
+    target.lineWidth = 2;
+    target.beginPath();
+    target.moveTo(x + 2, y - railHeight);
+    target.lineTo(x + w - 2, y - railHeight);
+    target.moveTo(x + 2, y - railHeight * 0.52);
+    target.lineTo(x + w - 2, y - railHeight * 0.52);
+    target.stroke();
+
+    // Subtle amber top-rail specular
+    target.strokeStyle = "rgba(255, 188, 108, 0.22)";
+    target.lineWidth = 1;
+    target.beginPath();
+    target.moveTo(x + 2, y - railHeight - 0.5);
+    target.lineTo(x + w - 2, y - railHeight - 0.5);
+    target.stroke();
+
+    for (let px = x + 6; px <= x + w - 4; px += 38) {
+      target.fillStyle = "#20232a";
+      target.fillRect(px - 1.5, y - railHeight - 2, 3, railHeight + 3);
+      target.fillStyle = "rgba(255, 200, 128, 0.2)";
+      target.fillRect(px - 1.5, y - railHeight - 2, 1, railHeight + 2);
+    }
+  }
+}
+
+function drawAnalogGauge(target, x, y, r, needleAngle) {
+  target.save();
+  target.translate(x, y);
+  // Brass bezel
+  const bezel = target.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.2, 0, 0, r);
+  bezel.addColorStop(0, "#cfa060");
+  bezel.addColorStop(0.7, "#6e512e");
+  bezel.addColorStop(1, "#2a1e12");
+  target.fillStyle = bezel;
+  target.beginPath();
+  target.arc(0, 0, r, 0, Math.PI * 2);
+  target.fill();
+
+  // Dial face
+  target.fillStyle = "#1c1814";
+  target.beginPath();
+  target.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+  target.fill();
+
+  // Warm backlit dial glow
+  const glow = target.createRadialGradient(0, 0, 1, 0, 0, r * 0.78);
+  glow.addColorStop(0, "rgba(255, 190, 96, 0.32)");
+  glow.addColorStop(1, "rgba(255, 120, 32, 0.04)");
+  target.fillStyle = glow;
+  target.fill();
+
+  // Tick marks
+  target.strokeStyle = "rgba(255, 214, 152, 0.55)";
+  target.lineWidth = 1;
+  for (let i = 0; i <= 6; i++) {
+    const a = Math.PI * 0.78 + (i / 6) * Math.PI * 1.44;
+    target.beginPath();
+    target.moveTo(Math.cos(a) * r * 0.5, Math.sin(a) * r * 0.5);
+    target.lineTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7);
+    target.stroke();
+  }
+
+  // Needle
+  target.strokeStyle = "#ff6a3d";
+  target.lineWidth = 1.5;
+  target.beginPath();
+  target.moveTo(0, 0);
+  target.lineTo(Math.cos(needleAngle) * r * 0.58, Math.sin(needleAngle) * r * 0.58);
+  target.stroke();
+
+  target.fillStyle = "#e0b06e";
+  target.beginPath();
+  target.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+  target.fill();
+  target.restore();
+}
+
+function buildStaticBackdrop() {
+  // Deep cold obsidian-gunmetal steel chamber wall
+  const wallGrad = bctx.createLinearGradient(0, 0, 0, HEIGHT);
+  wallGrad.addColorStop(0, "#050608");
+  wallGrad.addColorStop(0.32, "#0c0e13");
+  wallGrad.addColorStop(0.68, "#101216");
+  wallGrad.addColorStop(1, "#07080a");
+  bctx.fillStyle = wallGrad;
+  bctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  // Subtle recessed architectural bay panels
+  for (let x = 0; x < WIDTH; x += 80) {
+    const panelGrad = bctx.createLinearGradient(x, 0, x + 80, 0);
+    panelGrad.addColorStop(0, "rgba(0, 0, 0, 0.34)");
+    panelGrad.addColorStop(0.08, "rgba(255, 224, 184, 0.028)");
+    panelGrad.addColorStop(0.5, "rgba(20, 24, 34, 0.06)");
+    panelGrad.addColorStop(0.92, "rgba(0, 0, 0, 0.18)");
+    panelGrad.addColorStop(1, "rgba(0, 0, 0, 0.4)");
+    bctx.fillStyle = panelGrad;
+    bctx.fillRect(x, 0, 80, DECK_Y);
+
+    bctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    bctx.moveTo(x + 0.5, 0);
+    bctx.lineTo(x + 0.5, DECK_Y);
+    bctx.stroke();
+  }
+
+  // Horizontal steel ribbing on far bulkhead
+  for (let y = 70; y < DECK_Y; y += 64) {
+    bctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+    bctx.fillRect(0, y, WIDTH, 4);
+    bctx.fillStyle = "rgba(255, 200, 130, 0.035)";
+    bctx.fillRect(0, y + 4, WIDTH, 1);
+  }
+
+  // Subtle brushed metal micro-stripes across far wall
+  for (let i = 0; i < 240; i++) {
+    const sy = Math.random() * DECK_Y;
+    bctx.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.012)" : "rgba(0,0,0,0.04)";
+    bctx.fillRect(0, sy, WIDTH, 1);
+  }
+
+  // Massive vaulted ceiling arch girder
+  const archGrad = bctx.createLinearGradient(0, 0, 0, 62);
+  archGrad.addColorStop(0, "#0b0c0f");
+  archGrad.addColorStop(0.7, "#1a1c22");
+  archGrad.addColorStop(1, "#0a0b0e");
+  bctx.fillStyle = archGrad;
+  bctx.beginPath();
+  bctx.moveTo(0, 0);
+  bctx.lineTo(WIDTH, 0);
+  bctx.lineTo(WIDTH, 56);
+  bctx.quadraticCurveTo(WIDTH / 2, 16, 0, 56);
+  bctx.closePath();
+  bctx.fill();
+
+  bctx.strokeStyle = "rgba(255, 186, 98, 0.16)";
+  bctx.lineWidth = 1.5;
+  bctx.beginPath();
+  bctx.moveTo(0, 56);
+  bctx.quadraticCurveTo(WIDTH / 2, 16, WIDTH, 56);
+  bctx.stroke();
+
+  // Overhead steel crane truss across upper chamber
+  bctx.fillStyle = "#14161b";
+  bctx.fillRect(0, 34, WIDTH, 10);
+  bctx.strokeStyle = "#20232a";
+  bctx.lineWidth = 2;
+  for (let x = 0; x < WIDTH; x += 48) {
+    bctx.beginPath();
+    bctx.moveTo(x, 34);
+    bctx.lineTo(x + 24, 14);
+    bctx.lineTo(x + 48, 34);
+    bctx.stroke();
+  }
+
+  // Recessed steel structural columns behind vacuum bays
+  drawIBeamColumn(bctx, 238, 28, 32, DECK_Y);
+  drawIBeamColumn(bctx, 400, 24, 24, DECK_Y);
+  drawIBeamColumn(bctx, 560, 24, 24, DECK_Y);
+  drawIBeamColumn(bctx, 722, 28, 32, DECK_Y);
+
+  // Heavy draped umbilical cables across ceiling & columns
+  drawCable(bctx, 64, 58, 150, 128, 238, 88, 3.2);
+  drawCable(bctx, 238, 92, 320, 142, 400, 74, 2.8);
+  drawCable(bctx, 560, 74, 640, 142, 722, 92, 2.8);
+  drawCable(bctx, 722, 88, 810, 128, 896, 58, 3.2);
+  drawCable(bctx, 76, 174, 134, 224, 238, 196, 2.4);
+  drawCable(bctx, 884, 174, 826, 224, 722, 196, 2.4);
+
+  // Distant recessed central mezzanine bridge (behind player, adding depth)
+  drawMezzanine(bctx, 228, 288, 504, 15, true, 22);
+
+  // Left & Right upper metallic mezzanine decks
+  drawMezzanine(bctx, 0, 192, 248, 16, true, 24);
+  drawMezzanine(bctx, WIDTH - 248, 192, 248, 16, true, 24);
+
+  // Analog pressure gauges mounted on side mezzanine stanchions
+  drawAnalogGauge(bctx, 212, 234, 12, -2.1);
+  drawAnalogGauge(bctx, WIDTH - 212, 234, 12, -0.7);
+
+  // Side copper busbar pipes descending toward the lower gantry
+  const pipePositions = [108, 122, WIDTH - 122, WIDTH - 108];
+  for (const px of pipePositions) {
+    const copper = bctx.createLinearGradient(px - 3, 0, px + 3, 0);
+    copper.addColorStop(0, "#321f11");
+    copper.addColorStop(0.35, "#9c6835");
+    copper.addColorStop(0.65, "#5c3b1e");
+    copper.addColorStop(1, "#1e120a");
+    bctx.fillStyle = copper;
+    bctx.fillRect(px - 3, 208, 6, DECK_Y - 208);
+  }
+}
+
+buildStaticBackdrop();
+
+function createMotes() {
+  motes = Array.from({ length: 68 }, () => ({
     x: Math.random() * WIDTH,
-    y: Math.random() * HEIGHT,
-    size: Math.random() * 1.8 + 0.3,
-    speed: Math.random() * 38 + 18,
+    y: Math.random() * (DECK_Y - 20),
+    size: Math.random() * 2.1 + 0.6,
+    speedY: Math.random() * 18 + 6,
+    driftPhase: Math.random() * Math.PI * 2,
+    driftAmp: Math.random() * 14 + 4,
+    alpha: Math.random() * 0.45 + 0.15,
   }));
 }
 
 function resetGame() {
   score = 0;
+  ampoulesCollected = 0;
   elapsed = 0;
-  spawnTimer = 0;
-  coreTimer = 0.8;
+  spawnTimer = 0.35;
+  coreTimer = 0.7;
+  surgeBoost = 0;
+  faultFlash = 0;
+  shakeTime = 0;
+  shakeIntensity = 0;
   obstacles = [];
   cores = [];
   particles = [];
+  embers = [];
   player.x = WIDTH / 2;
+  player.vx = 0;
+  player.tilt = 0;
   scoreElement.textContent = "0";
-  createStars();
+  coresElement.textContent = "0";
+  createMotes();
 }
 
 function startGame() {
   resetGame();
   state = "playing";
+  setChamberStatus("live", "ENERGIZED");
   overlay.classList.add("hidden");
   pauseButton.textContent = "Ⅱ";
   lastTime = performance.now();
+  playPowerHum();
   cancelAnimationFrame(animationId);
-  animationId = requestAnimationFrame(gameLoop);
+  animationId = requestAnimationFrame(loop);
 }
 
 function togglePause() {
   if (state === "playing") {
     state = "paused";
-    overlayLabel.textContent = "GAME PAUSED";
-    overlayTitle.textContent = "Paused";
-    overlayText.textContent = "Take a breath. The arena can wait.";
-    startButton.textContent = "Resume";
+    setChamberStatus("standby", "PAUSED");
+    overlayLabel.textContent = "CHAMBER PAUSED";
+    overlayTitle.textContent = "Hold Current";
+    overlayText.textContent = "Filaments remain at standby temperature. Resume whenever ready.";
+    startButton.textContent = "Resume Chamber";
     overlay.classList.remove("hidden");
   } else if (state === "paused") {
     state = "playing";
+    setChamberStatus("live", "ENERGIZED");
     overlay.classList.add("hidden");
     lastTime = performance.now();
   }
@@ -88,59 +491,93 @@ function togglePause() {
 
 function endGame() {
   state = "gameover";
+  setChamberStatus("fault", "ARC FAULT");
+  faultFlash = 1;
+  shakeTime = 0.38;
+  shakeIntensity = 9;
   if (score > bestScore) {
     bestScore = score;
-    localStorage.setItem("neon-dodger-best", String(bestScore));
+    localStorage.setItem("filament-lab-best", String(bestScore));
     bestScoreElement.textContent = bestScore;
   }
 
-  overlayLabel.textContent = "RUN ENDED";
-  overlayTitle.textContent = "Game Over";
-  overlayText.textContent = `Score ${score}  //  Best ${bestScore}`;
-  startButton.textContent = "Try Again";
+  overlayLabel.textContent = "CONTAINMENT BREACH";
+  overlayTitle.textContent = "Circuit Tripped";
+  overlayText.textContent = `Output ${score}  ·  Ampoules ${ampoulesCollected}  ·  Peak ${bestScore}`;
+  startButton.textContent = "Re-Energize";
   overlay.classList.remove("hidden");
-  playTone(90, 0.18, "sawtooth");
+  playFaultSound();
 }
 
-function playTone(frequency, duration, type = "sine") {
-  if (!soundEnabled) return;
-  const AudioContext = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContext) return;
+function getAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!getAudioContext.ctx) getAudioContext.ctx = new AudioCtx();
+  if (getAudioContext.ctx.state === "suspended") getAudioContext.ctx.resume().catch(() => {});
+  return getAudioContext.ctx;
+}
 
-  const audio = playTone.context || (playTone.context = new AudioContext());
+function playTone(frequency, duration, type = "sine", volume = 0.032, slideTo = null) {
+  if (!soundEnabled) return;
+  const audio = getAudioContext();
+  if (!audio) return;
+
   const oscillator = audio.createOscillator();
   const gain = audio.createGain();
   oscillator.type = type;
-  oscillator.frequency.value = frequency;
-  gain.gain.setValueAtTime(0.035, audio.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + duration);
+  oscillator.frequency.setValueAtTime(frequency, audio.currentTime);
+  if (slideTo !== null) {
+    oscillator.frequency.exponentialRampToValueAtTime(slideTo, audio.currentTime + duration);
+  }
+  gain.gain.setValueAtTime(volume, audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.0008, audio.currentTime + duration);
   oscillator.connect(gain);
   gain.connect(audio.destination);
   oscillator.start();
   oscillator.stop(audio.currentTime + duration);
 }
 
+function playPowerHum() {
+  playTone(110, 0.28, "triangle", 0.03, 220);
+  playTone(220, 0.32, "sine", 0.02, 330);
+}
+
+function playCollectSound() {
+  const pitch = 540 + Math.min(score, 500) * 0.6;
+  playTone(pitch, 0.14, "sine", 0.034, pitch * 1.25);
+  playTone(pitch * 1.5, 0.1, "triangle", 0.018);
+}
+
+function playFaultSound() {
+  playTone(105, 0.26, "sawtooth", 0.04, 42);
+  playTone(62, 0.32, "square", 0.022, 34);
+}
+
 function spawnObstacle() {
-  const size = 28 + Math.random() * 42;
+  const size = 30 + Math.random() * 34;
+  const x = ARENA_LEFT + Math.random() * (ARENA_RIGHT - ARENA_LEFT - size);
   obstacles.push({
-    x: Math.random() * (WIDTH - size),
-    y: -size,
+    x,
+    y: -size - 8,
     width: size,
     height: size,
-    speed: 170 + Math.random() * 150 + elapsed * 2,
-    rotation: Math.random() * Math.PI,
-    spin: (Math.random() - 0.5) * 2,
+    speed: 175 + Math.random() * 145 + elapsed * 2.2,
+    rotation: Math.random() * Math.PI * 2,
+    spin: (Math.random() - 0.5) * 2.2,
+    arcPhase: Math.random() * Math.PI * 2,
   });
 }
 
 function spawnCore() {
-  const size = 18;
+  const radius = 12;
+  const x = ARENA_LEFT + radius + Math.random() * (ARENA_RIGHT - ARENA_LEFT - radius * 2);
   cores.push({
-    x: Math.random() * (WIDTH - size * 2) + size,
-    y: -size,
-    size,
-    speed: 120 + Math.random() * 80,
+    x,
+    y: -26,
+    size: radius * 2,
+    speed: 118 + Math.random() * 72,
     phase: Math.random() * Math.PI * 2,
+    sway: (Math.random() - 0.5) * 14,
   });
 }
 
@@ -154,243 +591,994 @@ function intersects(a, b) {
 }
 
 function coreIntersects(core) {
-  const playerCenterX = player.x;
-  const playerCenterY = player.y;
-  const dx = core.x - playerCenterX;
-  const dy = core.y - playerCenterY;
-  return dx * dx + dy * dy < (core.size + player.width * 0.55) ** 2;
+  const dx = core.x - player.x;
+  const dy = core.y - player.y;
+  return dx * dx + dy * dy < (core.size * 0.65 + player.width * 0.52) ** 2;
 }
 
-function createBurst(x, y, color, count = 12) {
+function createBurst(x, y, color, count = 14, speedScale = 1) {
   for (let i = 0; i < count; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const speed = Math.random() * 180 + 40;
+    const speed = (Math.random() * 170 + 45) * speedScale;
     particles.push({
       x,
       y,
       vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      life: 0.6 + Math.random() * 0.35,
-      maxLife: 0.95,
+      vy: Math.sin(angle) * speed - 20,
+      life: 0.45 + Math.random() * 0.35,
+      maxLife: 0.8,
       color,
-      size: Math.random() * 3 + 1,
+      size: Math.random() * 3 + 1.2,
     });
   }
 }
 
-function update(delta) {
+function triggerAmbientArc() {
+  const presets = [
+    { x1: 71, y1: 122, x2: 140, y2: 148 },
+    { x1: WIDTH - 71, y1: 122, x2: WIDTH - 140, y2: 148 },
+    { x1: 238, y1: 66, x2: 290, y2: 112 },
+    { x1: 722, y1: 66, x2: 670, y2: 112 },
+    { x1: 400, y1: 54, x2: 438, y2: 96 },
+    { x1: 560, y1: 54, x2: 522, y2: 96 },
+  ];
+  const pick = presets[Math.floor(Math.random() * presets.length)];
+  activeArc = {
+    ...pick,
+    life: 0.14 + Math.random() * 0.12,
+    maxLife: 0.24,
+    seed: Math.random() * 100,
+    color: Math.random() > 0.25 ? "#ffd490" : "#80f3ea",
+  };
+}
+
+function updateAmbient(delta) {
+  ambientTime += delta;
+  surgeBoost = Math.max(0, surgeBoost - delta * 1.4);
+  faultFlash = Math.max(0, faultFlash - delta * 2.1);
+
+  if (shakeTime > 0) {
+    shakeTime = Math.max(0, shakeTime - delta);
+  }
+
+  for (const mote of motes) {
+    mote.y -= mote.speedY * delta;
+    mote.driftPhase += delta * 0.9;
+    if (mote.y < -6) {
+      mote.y = DECK_Y - 4;
+      mote.x = Math.random() * WIDTH;
+    }
+  }
+
+  arcTimer -= delta;
+  if (arcTimer <= 0) {
+    triggerAmbientArc();
+    arcTimer = state === "playing" ? 1.1 + Math.random() * 1.9 : 1.8 + Math.random() * 2.8;
+  }
+
+  if (activeArc) {
+    activeArc.life -= delta;
+    if (activeArc.life <= 0) activeArc = null;
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * delta;
+    p.y += p.vy * delta;
+    p.vy += 200 * delta;
+    p.life -= delta;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  for (let i = embers.length - 1; i >= 0; i--) {
+    const e = embers[i];
+    e.x += e.vx * delta;
+    e.y += e.vy * delta;
+    e.life -= delta;
+    if (e.life <= 0) embers.splice(i, 1);
+  }
+}
+
+function updateGameplay(delta) {
   elapsed += delta;
   spawnTimer -= delta;
   coreTimer -= delta;
 
-  if (keys.has("ArrowLeft") || keys.has("a")) player.x -= player.speed * delta;
-  if (keys.has("ArrowRight") || keys.has("d")) player.x += player.speed * delta;
-  player.x = Math.max(player.width / 2 + 16, Math.min(WIDTH - player.width / 2 - 16, player.x));
+  let dir = 0;
+  if (keys.has("ArrowLeft") || keys.has("a")) dir -= 1;
+  if (keys.has("ArrowRight") || keys.has("d")) dir += 1;
 
-  for (const star of stars) {
-    star.y += star.speed * delta;
-    if (star.y > HEIGHT) {
-      star.y = -2;
-      star.x = Math.random() * WIDTH;
-    }
+  const targetVx = dir * player.speed;
+  player.vx += (targetVx - player.vx) * Math.min(1, delta * 18);
+  player.x += player.vx * delta;
+  player.x = Math.max(
+    ARENA_LEFT + player.width / 2,
+    Math.min(ARENA_RIGHT - player.width / 2, player.x)
+  );
+  player.tilt += ((player.vx / player.speed) * 0.16 - player.tilt) * Math.min(1, delta * 14);
+
+  // Subtle thruster ionization sparks while traversing gantry
+  if (Math.abs(player.vx) > 65 && Math.random() < delta * 24) {
+    const exhaustX = player.x - Math.sign(player.vx) * 20;
+    embers.push({
+      x: exhaustX + (Math.random() - 0.5) * 4,
+      y: player.y + 12,
+      vx: -player.vx * 0.15 + (Math.random() - 0.5) * 18,
+      vy: 12 + Math.random() * 20,
+      life: 0.24,
+      maxLife: 0.24,
+      size: 2,
+      color: "#6ff2e7",
+    });
   }
 
   if (spawnTimer <= 0) {
     spawnObstacle();
-    spawnTimer = Math.max(0.24, 0.78 - elapsed * 0.006) * (0.75 + Math.random() * 0.55);
+    spawnTimer = Math.max(0.28, 0.82 - elapsed * 0.006) * (0.75 + Math.random() * 0.55);
   }
 
   if (coreTimer <= 0) {
     spawnCore();
-    coreTimer = 2.2 + Math.random() * 2.2;
+    coreTimer = 2.0 + Math.random() * 2.1;
   }
 
-  for (const obstacle of obstacles) {
-    obstacle.y += obstacle.speed * delta;
-    obstacle.rotation += obstacle.spin * delta;
+  for (const obs of obstacles) {
+    obs.y += obs.speed * delta;
+    obs.rotation += obs.spin * delta;
+    obs.arcPhase += delta * 9;
+    if (Math.random() < delta * 10) {
+      embers.push({
+        x: obs.x + obs.width / 2 + (Math.random() - 0.5) * obs.width * 0.6,
+        y: obs.y + obs.height * 0.2,
+        vx: (Math.random() - 0.5) * 24,
+        vy: -18 - Math.random() * 24,
+        life: 0.28,
+        maxLife: 0.28,
+        size: 1.8,
+        color: "#ff663d",
+      });
+    }
   }
 
   for (const core of cores) {
     core.y += core.speed * delta;
-    core.phase += delta * 4;
+    core.phase += delta * 4.2;
   }
 
-  for (let i = particles.length - 1; i >= 0; i--) {
-    const particle = particles[i];
-    particle.x += particle.vx * delta;
-    particle.y += particle.vy * delta;
-    particle.vy += 180 * delta;
-    particle.life -= delta;
-    if (particle.life <= 0) particles.splice(i, 1);
-  }
+  const playerBox = {
+    x: player.x - player.width * 0.4,
+    y: player.y - player.height * 0.36,
+    width: player.width * 0.8,
+    height: player.height * 0.72,
+  };
 
   for (let i = obstacles.length - 1; i >= 0; i--) {
-    const obstacle = obstacles[i];
+    const obs = obstacles[i];
     const box = {
-      x: obstacle.x,
-      y: obstacle.y,
-      width: obstacle.width,
-      height: obstacle.height,
-    };
-    const playerBox = {
-      x: player.x - player.width / 2,
-      y: player.y - player.height / 2,
-      width: player.width,
-      height: player.height,
+      x: obs.x + 3,
+      y: obs.y + 3,
+      width: obs.width - 6,
+      height: obs.height - 6,
     };
 
     if (intersects(playerBox, box)) {
-      createBurst(player.x, player.y, "#ff4fa3", 24);
+      createBurst(player.x, player.y, "#ff5c38", 22, 1.15);
+      createBurst(player.x, player.y, "#ffd28a", 12, 0.9);
       endGame();
       return;
     }
-    if (obstacle.y > HEIGHT + obstacle.height) obstacles.splice(i, 1);
+    if (obs.y > DECK_Y + obs.height) {
+      obstacles.splice(i, 1);
+    }
   }
 
   for (let i = cores.length - 1; i >= 0; i--) {
     const core = cores[i];
     if (coreIntersects(core)) {
       score += 25;
+      ampoulesCollected += 1;
+      surgeBoost = Math.min(1, surgeBoost + 0.75);
       scoreElement.textContent = score;
-      createBurst(core.x, core.y, "#ffd166", 16);
-      playTone(520 + Math.min(score, 400), 0.08, "triangle");
+      coresElement.textContent = ampoulesCollected;
+      createBurst(core.x, core.y, "#ffd788", 16, 0.95);
+      createBurst(core.x, core.y, "#fff8e1", 6, 0.7);
+      playCollectSound();
       cores.splice(i, 1);
-    } else if (core.y > HEIGHT + core.size) {
+    } else if (core.y > DECK_Y + core.size) {
       cores.splice(i, 1);
     }
   }
 
-  score = Math.max(score, Math.floor(elapsed * 10));
+  score = Math.max(score, Math.floor(elapsed * 10) + ampoulesCollected * 25);
   scoreElement.textContent = score;
 }
 
-function drawBackground() {
-  const gradient = ctx.createLinearGradient(0, 0, 0, HEIGHT);
-  gradient.addColorStop(0, "#090d20");
-  gradient.addColorStop(1, "#10152d");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+// ---------- Vacuum-Tube & Tungsten Filament Rendering ----------
 
-  ctx.fillStyle = "rgba(191, 202, 255, 0.7)";
-  for (const star of stars) {
-    ctx.globalAlpha = 0.35 + (star.size / 2);
-    ctx.fillRect(star.x, star.y, star.size, star.size);
-  }
-  ctx.globalAlpha = 1;
+function drawTungstenVessel(vessel, isForeground = false) {
+  const { x, top, bottom, w, coils, phase } = vessel;
+  const h = bottom - top;
+  const half = w / 2;
+  const capH = isForeground ? 26 : Math.max(14, w * 0.34);
+  const glassTop = top + capH;
+  const glassBottom = bottom - capH;
+  const glassH = glassBottom - glassTop;
 
-  ctx.strokeStyle = "rgba(111, 124, 197, 0.09)";
+  // Realistic subtle AC tungsten filament flicker + collectible surge boost
+  const flicker =
+    0.92 +
+    0.05 * Math.sin(ambientTime * 5.2 + phase) +
+    0.03 * Math.sin(ambientTime * 17.5 + phase * 2.3);
+  const intensity = (vessel.intensity ?? 0.95) * flicker + surgeBoost * 0.32;
+  const heatShift = Math.min(1, elapsed * 0.008 + surgeBoost * 0.45);
+  const faultDim = faultFlash > 0 ? Math.max(0.38, 1 - faultFlash * 0.55) : 1;
+  const glowPower = Math.min(1.35, intensity * faultDim);
+
+  ctx.save();
+
+  // 1. Volumetric warm amber ambient halo behind glass vessel
+  const haloR = isForeground ? w * 3.1 : w * 2.8;
+  const halo = ctx.createRadialGradient(x, glassTop + glassH * 0.5, w * 0.15, x, glassTop + glassH * 0.5, haloR);
+  halo.addColorStop(0, `rgba(255, 178, 72, ${0.26 * glowPower})`);
+  halo.addColorStop(0.35, `rgba(255, 118, 28, ${0.12 * glowPower})`);
+  halo.addColorStop(0.7, `rgba(220, 78, 16, ${0.04 * glowPower})`);
+  halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = halo;
+  ctx.fillRect(x - haloR, glassTop - haloR * 0.5, haloR * 2, glassH + haloR);
+
+  // 2. Glass cylinder dark smoky backing
+  const bodyGrad = ctx.createLinearGradient(x - half, 0, x + half, 0);
+  bodyGrad.addColorStop(0, "rgba(18, 14, 12, 0.88)");
+  bodyGrad.addColorStop(0.18, `rgba(${Math.round(52 + 24 * glowPower)}, ${Math.round(32 + 12 * glowPower)}, 18, 0.68)`);
+  bodyGrad.addColorStop(0.5, `rgba(${Math.round(84 + 34 * glowPower)}, ${Math.round(44 + 18 * glowPower)}, 16, 0.52)`);
+  bodyGrad.addColorStop(0.82, `rgba(${Math.round(52 + 24 * glowPower)}, ${Math.round(32 + 12 * glowPower)}, 18, 0.68)`);
+  bodyGrad.addColorStop(1, "rgba(14, 12, 12, 0.92)");
+  ctx.fillStyle = bodyGrad;
+  ctx.fillRect(x - half, glassTop, w, glassH);
+
+  // 3. Faint inner anode mesh cage & mica spacer disks
+  ctx.strokeStyle = "rgba(180, 140, 100, 0.14)";
   ctx.lineWidth = 1;
-  const gridOffset = (elapsed * 28) % 54;
-  for (let y = -54 + gridOffset; y < HEIGHT; y += 54) {
+  const rodOffset = half * 0.48;
+  ctx.beginPath();
+  ctx.moveTo(x - rodOffset, glassTop);
+  ctx.lineTo(x - rodOffset, glassBottom);
+  ctx.moveTo(x + rodOffset, glassTop);
+  ctx.lineTo(x + rodOffset, glassBottom);
+  ctx.stroke();
+
+  // Horizontal mica/ceramic spacer rings inside glass
+  const spacerCount = isForeground ? 3 : 2;
+  for (let i = 1; i <= spacerCount; i++) {
+    const sy = glassTop + (glassH * i) / (spacerCount + 1);
+    ctx.fillStyle = "rgba(38, 32, 26, 0.62)";
+    ctx.fillRect(x - half + 4, sy - 2, w - 8, 4);
+    ctx.fillStyle = `rgba(255, 194, 104, ${0.28 * glowPower})`;
+    ctx.fillRect(x - half + 5, sy - 2, w - 10, 1);
+  }
+
+  // 4. Inner soft orange filament chamber wash
+  const innerWash = ctx.createRadialGradient(x, glassTop + glassH * 0.5, 2, x, glassTop + glassH * 0.5, glassH * 0.56);
+  innerWash.addColorStop(0, `rgba(255, 224, 152, ${0.38 * glowPower})`);
+  innerWash.addColorStop(0.45, `rgba(255, 136, 36, ${0.22 * glowPower})`);
+  innerWash.addColorStop(1, "rgba(255, 80, 10, 0)");
+  ctx.fillStyle = innerWash;
+  ctx.fillRect(x - half, glassTop, w, glassH);
+
+  // 5. Glowing coiled helical tungsten filament (3 layered passes: aura -> amber -> incandescent core)
+  const coilSpanTop = glassTop + glassH * 0.08;
+  const coilSpanH = glassH * 0.84;
+  const amp = half * (isForeground ? 0.36 : 0.33);
+
+  const traceHelix = (phaseOffset = 0, ampScale = 1) => {
     ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(WIDTH, y);
+    const steps = coils * 10;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const py = coilSpanTop + t * coilSpanH;
+      const px = x + Math.sin(t * coils * Math.PI * 2 + phaseOffset) * amp * ampScale;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+  };
+
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Center vertical heater support stem
+  ctx.strokeStyle = `rgba(255, 164, 62, ${0.35 * glowPower})`;
+  ctx.lineWidth = isForeground ? 3.5 : 2.2;
+  ctx.beginPath();
+  ctx.moveTo(x, glassTop);
+  ctx.lineTo(x, glassBottom);
+  ctx.stroke();
+
+  // Pass A: wide orange bloom
+  ctx.strokeStyle = `rgba(255, ${Math.round(122 + 30 * heatShift)}, 24, ${0.36 * glowPower})`;
+  ctx.lineWidth = isForeground ? 11 : 7;
+  traceHelix(0, 1);
+  ctx.stroke();
+  if (isForeground) {
+    traceHelix(Math.PI, 0.72);
     ctx.stroke();
   }
-  for (let x = 0; x < WIDTH; x += 54) {
+
+  // Pass B: bright incandescent tungsten amber
+  ctx.strokeStyle = `rgba(255, ${Math.round(190 + 25 * heatShift)}, 88, ${0.88 * glowPower})`;
+  ctx.lineWidth = isForeground ? 4.4 : 3.0;
+  traceHelix(0, 1);
+  ctx.stroke();
+  if (isForeground) {
+    traceHelix(Math.PI, 0.72);
+    ctx.stroke();
+  }
+
+  // Pass C: white-hot filament core
+  ctx.strokeStyle = `rgba(255, 249, 224, ${0.95 * glowPower})`;
+  ctx.lineWidth = isForeground ? 1.8 : 1.3;
+  traceHelix(0, 1);
+  ctx.stroke();
+
+  // Hot filament node glints at coil peaks
+  for (let i = 0; i < coils; i++) {
+    const t = (i + 0.25) / coils;
+    const gy = coilSpanTop + t * coilSpanH;
+    const gx = x + amp;
+    ctx.fillStyle = `rgba(255, 248, 220, ${0.55 * glowPower})`;
     ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, HEIGHT);
+    ctx.arc(gx, gy, isForeground ? 2.2 : 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 6. Subtle rising ionization sparks inside glass vessel
+  const sparkCount = isForeground ? 6 : 3;
+  for (let i = 0; i < sparkCount; i++) {
+    const p = ((ambientTime * (0.28 + i * 0.06) + phase + i * 0.37) % 1);
+    const sy = glassBottom - p * glassH;
+    const sx = x + Math.sin(p * 12 + i + phase) * half * 0.42;
+    ctx.fillStyle = `rgba(255, 228, 160, ${(1 - p) * 0.55 * glowPower})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, isForeground ? 1.6 : 1.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 7. Borosilicate glass specular highlights & rim reflections
+  // Left sharp window reflection
+  const leftSpec = ctx.createLinearGradient(x - half + 4, 0, x - half + 11, 0);
+  leftSpec.addColorStop(0, "rgba(255, 246, 232, 0.04)");
+  leftSpec.addColorStop(0.45, "rgba(255, 246, 232, 0.28)");
+  leftSpec.addColorStop(1, "rgba(255, 246, 232, 0.0)");
+  ctx.fillStyle = leftSpec;
+  ctx.fillRect(x - half + 4, glassTop + 2, isForeground ? 8 : 5, glassH - 4);
+
+  // Faint secondary right cool-steel reflection
+  ctx.fillStyle = "rgba(180, 210, 225, 0.1)";
+  ctx.fillRect(x + half - (isForeground ? 9 : 6), glassTop + 4, isForeground ? 3.5 : 2.2, glassH - 8);
+
+  // Vertical glass wall borders
+  ctx.strokeStyle = "rgba(255, 228, 188, 0.24)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(x - half + 0.6, glassTop);
+  ctx.lineTo(x - half + 0.6, glassBottom);
+  ctx.moveTo(x + half - 0.6, glassTop);
+  ctx.lineTo(x + half - 0.6, glassBottom);
+  ctx.stroke();
+
+  // Horizontal curved meniscus rings near caps
+  ctx.strokeStyle = `rgba(255, 210, 148, ${0.32 * glowPower})`;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x - half + 2, glassTop + 6);
+  ctx.quadraticCurveTo(x, glassTop + 11, x + half - 2, glassTop + 6);
+  ctx.moveTo(x - half + 2, glassBottom - 6);
+  ctx.quadraticCurveTo(x, glassBottom - 11, x + half - 2, glassBottom - 6);
+  ctx.stroke();
+
+  // 8. Machined gunmetal & brass socket caps (top & bottom)
+  drawVesselCap(x, top, w + 12, capH, true, isForeground);
+  drawVesselCap(x, glassBottom, w + 12, capH, false, isForeground);
+
+  // External brass clamping bands on foreground hero tubes
+  if (isForeground) {
+    const bandYs = [glassTop + glassH * 0.28, glassTop + glassH * 0.72];
+    for (const by of bandYs) {
+      const bandGrad = ctx.createLinearGradient(x - half - 7, 0, x + half + 7, 0);
+      bandGrad.addColorStop(0, "#1c1712");
+      bandGrad.addColorStop(0.28, "#8c6638");
+      bandGrad.addColorStop(0.55, "#d8a862");
+      bandGrad.addColorStop(0.82, "#6c4c26");
+      bandGrad.addColorStop(1, "#18130f");
+      ctx.fillStyle = bandGrad;
+      ctx.fillRect(x - half - 7, by - 6, w + 14, 12);
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      ctx.fillRect(x - half - 7, by + 5, w + 14, 2);
+      drawRivets(ctx, x - half - 2, by, x + half + 2, 4, 1.4, "#e6be7d");
+    }
+
+    // Wall bracket arms linking side vessels into the chamber frame
+    const bracketX = vessel.side < 0 ? 0 : WIDTH - 18;
+    ctx.fillStyle = "#181a20";
+    ctx.fillRect(bracketX, glassTop + glassH * 0.28 - 9, 18, 18);
+    ctx.fillRect(bracketX, glassTop + glassH * 0.72 - 9, 18, 18);
+  }
+
+  ctx.restore();
+}
+
+function drawVesselCap(x, y, w, h, isTop, isForeground) {
+  const half = w / 2;
+  const grad = ctx.createLinearGradient(x - half, 0, x + half, 0);
+  grad.addColorStop(0, "#0f1014");
+  grad.addColorStop(0.2, "#2e2822");
+  grad.addColorStop(0.45, "#463727");
+  grad.addColorStop(0.7, "#282624");
+  grad.addColorStop(1, "#0b0c0e");
+  ctx.fillStyle = grad;
+  drawRoundedRect(ctx, x - half, y, w, h, isForeground ? 4 : 3);
+  ctx.fill();
+
+  // Brass lip ring facing the glowing glass
+  const lipY = isTop ? y + h - 5 : y;
+  const brass = ctx.createLinearGradient(x - half, 0, x + half, 0);
+  brass.addColorStop(0, "#3b2916");
+  brass.addColorStop(0.32, "#c8954c");
+  brass.addColorStop(0.55, "#f0c780");
+  brass.addColorStop(0.8, "#8c622c");
+  brass.addColorStop(1, "#2a1c0e");
+  ctx.fillStyle = brass;
+  ctx.fillRect(x - half - 2, lipY, w + 4, 5);
+
+  // Cooling fin grooves
+  ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+  const finY = isTop ? y + 5 : y + 9;
+  ctx.fillRect(x - half + 4, finY, w - 8, 2);
+  if (isForeground) {
+    ctx.fillRect(x - half + 4, finY + 6, w - 8, 2);
+  }
+
+  drawRivets(ctx, x - half + 8, isTop ? y + h - 10 : y + 10, x + half - 8, isForeground ? 4 : 3, 1.3, "#cfa060");
+}
+
+function drawVolumetricLightShafts() {
+  const glow = 0.065 + surgeBoost * 0.04;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  const sources = [318, 480, 642];
+  for (const sx of sources) {
+    const spreadTop = sx === 480 ? 52 : 34;
+    const spreadBottom = sx === 480 ? 185 : 130;
+    const grad = ctx.createLinearGradient(0, 48, 0, DECK_Y);
+    grad.addColorStop(0, `rgba(255, 190, 96, ${glow * 1.15})`);
+    grad.addColorStop(0.55, `rgba(255, 132, 42, ${glow * 0.45})`);
+    grad.addColorStop(1, "rgba(255, 100, 20, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(sx - spreadTop, 48);
+    ctx.lineTo(sx + spreadTop, 48);
+    ctx.lineTo(sx + spreadBottom, DECK_Y);
+    ctx.lineTo(sx - spreadBottom, DECK_Y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawElectricArc(arc) {
+  if (!arc) return;
+  const alpha = Math.max(0, arc.life / arc.maxLife);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = arc.color;
+  ctx.globalAlpha = alpha * 0.85;
+  ctx.shadowColor = arc.color;
+  ctx.shadowBlur = 12;
+  ctx.lineWidth = 1.6;
+
+  ctx.beginPath();
+  const segments = 7;
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    let px = arc.x1 + (arc.x2 - arc.x1) * t;
+    let py = arc.y1 + (arc.y2 - arc.y1) * t;
+    if (i > 0 && i < segments) {
+      px += (Math.sin(ambientTime * 60 + i * 3.7 + arc.seed) * 9);
+      py += (Math.cos(ambientTime * 54 + i * 2.9 + arc.seed) * 9);
+    }
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = "#ffffff";
+  ctx.globalAlpha = alpha * 0.7;
+  ctx.lineWidth = 0.7;
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- Metallic Lower Platform & Service Decks ----------
+
+function drawSideServicePlatforms() {
+  // Left & Right low decorative metallic service platforms flanking the lower arena
+  drawMezzanine(ctx, 72, 356, 98, 12, true, 16);
+  drawMezzanine(ctx, WIDTH - 170, 356, 98, 12, true, 16);
+
+  // Small glowing indicator vacuum bulbs perched on the service platforms
+  for (const bulb of sideBulbs) {
+    const pulse = 0.8 + 0.2 * Math.sin(ambientTime * 3.6 + bulb.phase);
+    ctx.save();
+    ctx.fillStyle = "#2b2520";
+    ctx.fillRect(bulb.x - 4, bulb.y + 8, 8, 6);
+    const glow = ctx.createRadialGradient(bulb.x, bulb.y + 2, 1, bulb.x, bulb.y + 2, 18);
+    glow.addColorStop(0, `rgba(255, 212, 124, ${0.48 * pulse})`);
+    glow.addColorStop(1, "rgba(255, 130, 30, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(bulb.x, bulb.y + 2, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = `rgba(255, 232, 174, ${0.9 * pulse})`;
+    drawRoundedRect(ctx, bulb.x - 3.5, bulb.y - 5, 7, 13, 3.5);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawLowerMetallicDeck() {
+  const deckH = HEIGHT - DECK_Y;
+
+  // Heavy steel deck base
+  const slab = ctx.createLinearGradient(0, DECK_Y, 0, HEIGHT);
+  slab.addColorStop(0, "#3a352f");
+  slab.addColorStop(0.14, "#24272e");
+  slab.addColorStop(0.32, "#191c22");
+  slab.addColorStop(0.7, "#111318");
+  slab.addColorStop(1, "#090a0d");
+  ctx.fillStyle = slab;
+  ctx.fillRect(0, DECK_Y, WIDTH, deckH);
+
+  // Subtle floor reflections under each background vacuum tube
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const v of backVessels) {
+    const rGrad = ctx.createRadialGradient(v.x, DECK_Y + 4, 4, v.x, DECK_Y + 6, v.w * 2.1);
+    rGrad.addColorStop(0, `rgba(255, 178, 76, ${0.22 + surgeBoost * 0.12})`);
+    rGrad.addColorStop(1, "rgba(255, 110, 20, 0)");
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(v.x - v.w * 2.2, DECK_Y, v.w * 4.4, 24);
+  }
+  // Reflection directly beneath flanking side vessels
+  for (const sv of sideVessels) {
+    const rGrad = ctx.createRadialGradient(sv.x, DECK_Y + 4, 4, sv.x, DECK_Y + 6, 90);
+    rGrad.addColorStop(0, `rgba(255, 168, 62, ${0.32 + surgeBoost * 0.12})`);
+    rGrad.addColorStop(1, "rgba(255, 110, 20, 0)");
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(sv.x - 90, DECK_Y, 180, 28);
+  }
+  // Cool teal repulsor reflection pool beneath the player rig
+  const pPool = ctx.createRadialGradient(player.x, DECK_Y + 3, 2, player.x, DECK_Y + 4, 62);
+  pPool.addColorStop(0, "rgba(92, 225, 214, 0.36)");
+  pPool.addColorStop(0.55, "rgba(92, 225, 214, 0.1)");
+  pPool.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = pPool;
+  ctx.fillRect(player.x - 64, DECK_Y, 128, 22);
+  ctx.restore();
+
+  // Sharp brushed steel top edge highlight
+  ctx.fillStyle = "rgba(255, 212, 148, 0.38)";
+  ctx.fillRect(0, DECK_Y, WIDTH, 1.8);
+
+  // Recessed magnetic guide rail track for the player rig
+  ctx.fillStyle = "#0b0d10";
+  ctx.fillRect(ARENA_LEFT - 12, DECK_Y + 8, ARENA_RIGHT - ARENA_LEFT + 24, 7);
+  ctx.fillStyle = "rgba(255, 157, 59, 0.25)";
+  ctx.fillRect(ARENA_LEFT - 10, DECK_Y + 11, ARENA_RIGHT - ARENA_LEFT + 20, 1.5);
+
+  // Moving rail pulse indicator ticks flanking player position
+  const railGrad = ctx.createLinearGradient(player.x - 75, 0, player.x + 75, 0);
+  railGrad.addColorStop(0, "rgba(92, 225, 214, 0)");
+  railGrad.addColorStop(0.5, "rgba(92, 225, 214, 0.85)");
+  railGrad.addColorStop(1, "rgba(92, 225, 214, 0)");
+  ctx.fillStyle = railGrad;
+  ctx.fillRect(player.x - 75, DECK_Y + 10, 150, 3);
+
+  // Perforated diamond grate fascia strip
+  const grateY = DECK_Y + 21;
+  ctx.fillStyle = "#101216";
+  ctx.fillRect(0, grateY, WIDTH, 20);
+  ctx.fillStyle = "rgba(255, 198, 128, 0.08)";
+  for (let gx = 6; gx < WIDTH; gx += 16) {
+    ctx.fillRect(gx, grateY + 4, 9, 4);
+    ctx.fillRect(gx + 4, grateY + 11, 9, 4);
+  }
+
+  // Subtle plate seams & brass rivets along lower girder
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+  ctx.lineWidth = 1.5;
+  for (let sx = 96; sx < WIDTH; sx += 96) {
+    ctx.beginPath();
+    ctx.moveTo(sx, DECK_Y);
+    ctx.lineTo(sx, HEIGHT);
+    ctx.stroke();
+  }
+  drawRivets(ctx, 20, DECK_Y + 48, WIDTH - 20, 26, 1.6, "#756046");
+
+  // Amber/dark industrial caution chevron plates at the arena ends
+  const drawChevrons = (cx, cw) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(cx, grateY + 1, cw, 18);
+    ctx.clip();
+    ctx.fillStyle = "#b57428";
+    for (let x = cx - 20; x < cx + cw + 20; x += 16) {
+      ctx.beginPath();
+      ctx.moveTo(x, grateY + 19);
+      ctx.lineTo(x + 8, grateY + 1);
+      ctx.lineTo(x + 15, grateY + 1);
+      ctx.lineTo(x + 7, grateY + 19);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+  drawChevrons(14, 58);
+  drawChevrons(WIDTH - 72, 58);
+
+  // Lower girder diagonal bracing under the grate
+  ctx.strokeStyle = "#1d2026";
+  ctx.lineWidth = 4;
+  for (let bx = 84; bx < WIDTH - 84; bx += 72) {
+    ctx.beginPath();
+    ctx.moveTo(bx, HEIGHT);
+    ctx.lineTo(bx + 36, DECK_Y + 42);
+    ctx.lineTo(bx + 72, HEIGHT);
     ctx.stroke();
   }
 }
 
-function drawPlayer() {
-  ctx.save();
-  ctx.translate(player.x, player.y);
+// ---------- Entities: Arc Collector Rig, Discharge Cells, Filament Ampoules ----------
 
-  ctx.shadowColor = "#42e8e0";
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = "#42e8e0";
+function drawPlayer() {
+  const hoverOffset = Math.sin(ambientTime * 4.5) * 2.2;
+  ctx.save();
+  ctx.translate(player.x, player.y + hoverOffset);
+  ctx.rotate(player.tilt);
+
+  // Cool teal repulsor glow underneath rig
+  const thrGlow = ctx.createRadialGradient(0, 18, 2, 0, 18, 26);
+  thrGlow.addColorStop(0, "rgba(110, 245, 236, 0.85)");
+  thrGlow.addColorStop(0.5, "rgba(62, 200, 195, 0.25)");
+  thrGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = thrGlow;
   ctx.beginPath();
-  ctx.moveTo(0, -25);
-  ctx.lineTo(24, 20);
-  ctx.lineTo(7, 13);
-  ctx.lineTo(0, 24);
-  ctx.lineTo(-7, 13);
-  ctx.lineTo(-24, 20);
+  ctx.ellipse(0, 18, 24, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Twin side collector prongs (brass)
+  ctx.fillStyle = "#b58442";
+  ctx.fillRect(-24, -10, 4, 16);
+  ctx.fillRect(20, -10, 4, 16);
+  ctx.fillStyle = "#6ff2e7";
+  ctx.beginPath();
+  ctx.arc(-22, -11, 2.5, 0, Math.PI * 2);
+  ctx.arc(22, -11, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Armored brushed steel chassis hull
+  const hull = ctx.createLinearGradient(-22, -14, 22, 16);
+  hull.addColorStop(0, "#3a404a");
+  hull.addColorStop(0.45, "#232830");
+  hull.addColorStop(1, "#12151b");
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.moveTo(0, -19);
+  ctx.lineTo(24, 6);
+  ctx.lineTo(18, 15);
+  ctx.lineTo(-18, 15);
+  ctx.lineTo(-24, 6);
   ctx.closePath();
   ctx.fill();
 
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#091c32";
+  // Specular top hull edge
+  ctx.strokeStyle = "rgba(182, 245, 240, 0.55)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-22, 5);
+  ctx.lineTo(0, -18);
+  ctx.lineTo(22, 5);
+  ctx.stroke();
+
+  // Brass wing rivets & collar trim
+  ctx.fillStyle = "#c9944c";
+  ctx.fillRect(-15, 9, 30, 3);
+
+  // Glowing cool-teal glass cockpit viewport
+  ctx.save();
+  ctx.shadowColor = "#5ce1d6";
+  ctx.shadowBlur = 14;
+  const visor = ctx.createLinearGradient(-7, -10, 7, 6);
+  visor.addColorStop(0, "#d8fffc");
+  visor.addColorStop(0.45, "#5ce1d6");
+  visor.addColorStop(1, "#1b7875");
+  ctx.fillStyle = visor;
   ctx.beginPath();
   ctx.moveTo(0, -11);
-  ctx.lineTo(8, 10);
-  ctx.lineTo(-8, 10);
+  ctx.lineTo(9, 4);
+  ctx.lineTo(0, 7);
+  ctx.lineTo(-9, 4);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+
+  // Lower repulsor nozzle pods
+  ctx.fillStyle = "#181b21";
+  ctx.fillRect(-14, 14, 8, 5);
+  ctx.fillRect(6, 14, 8, 5);
+  ctx.fillStyle = "#8bf7ee";
+  ctx.fillRect(-12, 18, 4, 2);
+  ctx.fillRect(8, 18, 4, 2);
 
   ctx.restore();
 }
 
 function drawObstacles() {
-  for (const obstacle of obstacles) {
+  for (const obs of obstacles) {
+    const cx = obs.x + obs.width / 2;
+    const cy = obs.y + obs.height / 2;
+    const half = obs.width / 2;
+
     ctx.save();
-    ctx.translate(obstacle.x + obstacle.width / 2, obstacle.y + obstacle.height / 2);
-    ctx.rotate(obstacle.rotation);
-    ctx.shadowColor = "#ff4fa3";
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = "#ff4fa3";
-    ctx.fillRect(-obstacle.width / 2, -obstacle.height / 2, obstacle.width, obstacle.height);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.58)";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-obstacle.width / 2 + 5, -obstacle.height / 2 + 5, obstacle.width - 10, obstacle.height - 10);
+    ctx.translate(cx, cy);
+    ctx.rotate(obs.rotation);
+
+    // Menacing crimson-orange instability aura
+    const aura = ctx.createRadialGradient(0, 0, half * 0.2, 0, 0, half * 1.45);
+    aura.addColorStop(0, "rgba(255, 72, 42, 0.38)");
+    aura.addColorStop(1, "rgba(255, 32, 18, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, half * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heavy dark steel canister housing
+    const body = ctx.createLinearGradient(-half, -half, half, half);
+    body.addColorStop(0, "#3b2321");
+    body.addColorStop(0.5, "#1f1516");
+    body.addColorStop(1, "#120c0d");
+    ctx.fillStyle = body;
+    drawRoundedRect(ctx, -half, -half, obs.width, obs.height, 6);
+    ctx.fill();
+
+    ctx.strokeStyle = "#ff5b3b";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Glowing ruptured inner filament core
+    const pulse = 0.8 + 0.2 * Math.sin(obs.arcPhase);
+    ctx.fillStyle = `rgba(255, 86, 48, ${0.9 * pulse})`;
+    drawRoundedRect(ctx, -half * 0.56, -half * 0.56, obs.width * 0.56, obs.height * 0.56, 3);
+    ctx.fill();
+
+    ctx.strokeStyle = "#fff0d6";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-half * 0.4, -half * 0.2);
+    ctx.lineTo(-half * 0.08, half * 0.14);
+    ctx.lineTo(half * 0.12, -half * 0.22);
+    ctx.lineTo(half * 0.38, half * 0.18);
+    ctx.stroke();
+
+    // Steel protective diagonal cage bars
+    ctx.strokeStyle = "#2b1d1c";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-half + 4, -half + 4);
+    ctx.lineTo(half - 4, half - 4);
+    ctx.moveTo(half - 4, -half + 4);
+    ctx.lineTo(-half + 4, half - 4);
+    ctx.stroke();
+
+    // Corner rivets
+    const rOff = half - 5;
+    ctx.fillStyle = "#b87c4b";
+    for (const rx of [-rOff, rOff]) {
+      for (const ry of [-rOff, rOff]) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.restore();
   }
 }
 
 function drawCores() {
   for (const core of cores) {
-    const pulse = 1 + Math.sin(core.phase) * 0.12;
+    const pulse = 1 + Math.sin(core.phase) * 0.1;
+    const sway = Math.sin(core.phase * 0.6) * 0.12;
     ctx.save();
     ctx.translate(core.x, core.y);
+    ctx.rotate(sway);
     ctx.scale(pulse, pulse);
-    ctx.shadowColor = "#ffd166";
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = "#ffd166";
+
+    // Bright golden vacuum halo
+    const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+    halo.addColorStop(0, "rgba(255, 240, 180, 0.85)");
+    halo.addColorStop(0.4, "rgba(255, 178, 56, 0.34)");
+    halo.addColorStop(1, "rgba(255, 120, 20, 0)");
+    ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(0, 0, core.size / 2, 0, Math.PI * 2);
+    ctx.arc(0, 0, 24, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#fff5b8";
+
+    // Brass screw collar at base of ampoule
+    ctx.fillStyle = "#c9944c";
+    ctx.fillRect(-5, 7, 10, 6);
+    ctx.fillStyle = "#f2cc85";
+    ctx.fillRect(-5, 7, 10, 1.8);
+
+    // Borosilicate miniature glass capsule
+    const bulbGrad = ctx.createRadialGradient(-3, -4, 1, 0, 0, 11);
+    bulbGrad.addColorStop(0, "rgba(255, 250, 224, 0.92)");
+    bulbGrad.addColorStop(0.55, "rgba(255, 198, 92, 0.62)");
+    bulbGrad.addColorStop(1, "rgba(255, 140, 32, 0.25)");
+    ctx.fillStyle = bulbGrad;
     ctx.beginPath();
-    ctx.arc(-3, -3, core.size / 5, 0, Math.PI * 2);
+    ctx.ellipse(0, -1, 8.5, 10.5, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = "rgba(255, 244, 210, 0.78)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Tiny glowing white-hot tungsten filament loop inside ampoule
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-3, 6);
+    ctx.lineTo(-3, -3);
+    ctx.lineTo(-1, -6);
+    ctx.lineTo(1, -2);
+    ctx.lineTo(3, -5);
+    ctx.lineTo(3, 6);
+    ctx.stroke();
+
+    // Glass specular glint
+    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.beginPath();
+    ctx.ellipse(-4, -5, 1.6, 3.2, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.restore();
   }
 }
 
+function drawMotes() {
+  for (const mote of motes) {
+    const mx = mote.x + Math.sin(mote.driftPhase) * mote.driftAmp;
+    ctx.fillStyle = `rgba(255, 214, 148, ${mote.alpha * (0.75 + surgeBoost * 0.4)})`;
+    ctx.beginPath();
+    ctx.arc(mx, mote.y, mote.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function drawParticles() {
-  for (const particle of particles) {
-    ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
-    ctx.fillStyle = particle.color;
-    ctx.fillRect(particle.x, particle.y, particle.size, particle.size);
+  for (const e of embers) {
+    ctx.globalAlpha = Math.max(0, e.life / e.maxLife);
+    ctx.fillStyle = e.color;
+    ctx.fillRect(e.x, e.y, e.size, e.size);
+  }
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
   }
   ctx.globalAlpha = 1;
 }
 
+function drawVignetteAndFlash() {
+  const vig = ctx.createRadialGradient(
+    WIDTH / 2,
+    HEIGHT * 0.46,
+    WIDTH * 0.24,
+    WIDTH / 2,
+    HEIGHT * 0.5,
+    WIDTH * 0.68
+  );
+  vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vig.addColorStop(1, "rgba(4, 4, 6, 0.52)");
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  if (surgeBoost > 0.01) {
+    ctx.fillStyle = `rgba(255, 196, 98, ${surgeBoost * 0.06})`;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+
+  if (faultFlash > 0.01) {
+    ctx.fillStyle = `rgba(255, 58, 32, ${faultFlash * 0.24})`;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+}
+
 function draw() {
-  drawBackground();
+  ctx.save();
+  if (shakeTime > 0) {
+    const power = shakeIntensity * (shakeTime / 0.38);
+    ctx.translate((Math.random() - 0.5) * power * 2, (Math.random() - 0.5) * power * 2);
+  }
+
+  // 1. Static industrial chamber walls, ceiling truss, steel columns & mezzanines
+  ctx.drawImage(backdropCanvas, 0, 0);
+
+  // 2. Background bank of glowing tungsten filament glass vessels
+  for (const vessel of backVessels) {
+    drawTungstenVessel(vessel, false);
+  }
+
+  // 3. Soft volumetric tungsten light shafts sweeping downward
+  drawVolumetricLightShafts();
+
+  // 4. Elevated side service platforms & indicator bulbs
+  drawSideServicePlatforms();
+
+  // 5. Rising ionized dust motes
+  drawMotes();
+
+  // 6. Occasional laboratory electric arc wisp
+  drawElectricArc(activeArc);
+
+  // 7. Foreground flanking power-bank vacuum vessels
+  for (const vessel of sideVessels) {
+    drawTungstenVessel(vessel, true);
+  }
+
+  // 8. Lower metallic gantry platform with dynamic reflections & guide rail
+  drawLowerMetallicDeck();
+
+  // 9. Gameplay entities & particles
   drawCores();
   drawObstacles();
   drawPlayer();
   drawParticles();
+
+  // 10. Cinematic dark laboratory vignette & surge/fault overlays
+  drawVignetteAndFlash();
+
+  ctx.restore();
 }
 
-function gameLoop(time) {
-  if (state !== "playing") return;
-  const delta = Math.min((time - lastTime) / 1000, 0.032);
+function loop(time) {
+  const delta = Math.min(Math.max((time - lastTime) / 1000, 0), 0.032);
   lastTime = time;
-  update(delta);
+
+  if (state !== "paused") {
+    updateAmbient(delta);
+  }
+  if (state === "playing") {
+    updateGameplay(delta);
+  }
+
   draw();
-  if (state === "playing") animationId = requestAnimationFrame(gameLoop);
+  animationId = requestAnimationFrame(loop);
 }
 
 window.addEventListener("keydown", (event) => {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  if (["ArrowLeft", "ArrowRight", "a", "d", "p"].includes(key)) event.preventDefault();
-  if (key === "p" && (state === "playing" || state === "paused")) togglePause();
-  else keys.add(key);
+  if (["ArrowLeft", "ArrowRight", "a", "d", "p", " ", "Enter"].includes(key)) {
+    event.preventDefault();
+  }
+  if (key === "p" && (state === "playing" || state === "paused")) {
+    togglePause();
+  } else if ((key === "Enter" || key === " ") && state !== "playing") {
+    if (state === "paused") togglePause();
+    else startGame();
+  } else {
+    keys.add(key);
+  }
 });
 
 window.addEventListener("keyup", (event) => {
@@ -428,5 +1616,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden && state === "playing") togglePause();
 });
 
-createStars();
+createMotes();
+lastTime = performance.now();
 draw();
+animationId = requestAnimationFrame(loop);
