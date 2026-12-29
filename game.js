@@ -58,6 +58,10 @@ function createPlatforms() {
     { x: 650, y: 392, w: 145, h: 14, type: "solid" },
     { x: 390, y: 308, w: 180, h: 14, type: "solid" },
 
+    // Moving motorized platforms patrolling along steel guide rails
+    { x: 390, y: 432, w: 112, h: 13, type: "moving", minX: 318, maxX: 530, speed: 74, dir: -1, dx: 0 },
+    { x: 360, y: 206, w: 120, h: 14, type: "moving", minX: 290, maxX: 550, speed: 88, dir: 1, dx: 0 },
+
     // Temporary condenser platforms (shake when stepped on, collapse, then respawn)
     { x: 325, y: 356, w: 105, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
     { x: 530, y: 356, w: 105, h: 12, type: "temp", state: "solid", timer: 0, respawnTimer: 0, shakeX: 0 },
@@ -743,6 +747,20 @@ function tryJump() {
 
 function updatePlatforms(delta) {
   for (const p of platforms) {
+    if (p.type === "moving") {
+      const prevX = p.x;
+      p.x += p.speed * p.dir * delta;
+      if (p.x <= p.minX) {
+        p.x = p.minX;
+        p.dir = 1;
+      } else if (p.x >= p.maxX) {
+        p.x = p.maxX;
+        p.dir = -1;
+      }
+      p.dx = p.x - prevX;
+      continue;
+    }
+
     if (p.type !== "temp") continue;
     if (p.state === "shaking") {
       p.timer -= delta;
@@ -828,10 +846,16 @@ function updateGameplay(delta) {
 
   if (landedOn) {
     player.grounded = true;
+    if (landedOn.type === "moving" && landedOn.dx) {
+      player.x = Math.max(
+        ARENA_LEFT + player.width / 2,
+        Math.min(ARENA_RIGHT - player.width / 2, player.x + landedOn.dx)
+      );
+    }
     if (!wasGrounded) {
       player.squashX = 1.18;
       player.squashY = 0.84;
-      createBurst(player.x, landedOn.y - 2, landedOn.type === "temp" ? "#ffd38a" : "#b5c4d1", 6, 0.4);
+      createBurst(player.x, landedOn.y - 2, landedOn.type === "temp" ? "#ffd38a" : landedOn.type === "moving" ? "#5ce1d6" : "#b5c4d1", 6, 0.4);
       playLandSound();
     }
     if (landedOn.type === "temp" && landedOn.state === "solid") {
@@ -1844,6 +1868,52 @@ function drawPlatforms() {
       ctx.fillRect(p.x, p.y, 6, p.h);
       ctx.fillRect(p.x + p.w - 6, p.y, 6, p.h);
       drawRivets(ctx, p.x + 16, p.y + p.h * 0.55, p.x + p.w - 16, Math.max(3, Math.floor(p.w / 36)), 1.4, "#c9944c");
+    } else if (p.type === "moving") {
+      // Horizontal steel guide rail spanning travel range
+      const railY = p.y + p.h * 0.5;
+      const railLeft = p.minX;
+      const railRight = p.maxX + p.w;
+      ctx.fillStyle = "rgba(18, 22, 28, 0.85)";
+      ctx.fillRect(railLeft, railY - 2.5, railRight - railLeft, 5);
+      ctx.fillStyle = "rgba(92, 225, 214, 0.28)";
+      ctx.fillRect(railLeft + 4, railY - 0.75, railRight - railLeft - 8, 1.5);
+      // Brass end-stops
+      ctx.fillStyle = "#a8793b";
+      ctx.fillRect(railLeft - 3, railY - 5, 4, 10);
+      ctx.fillRect(railRight - 1, railY - 5, 4, 10);
+
+      // Subtle teal repulsor glow underneath moving shuttle
+      ctx.fillStyle = "rgba(92, 225, 214, 0.16)";
+      ctx.fillRect(p.x + 4, p.y + p.h, p.w - 8, 10);
+
+      // Motorized steel shuttle body
+      const grad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+      grad.addColorStop(0, "#3a4550");
+      grad.addColorStop(0.4, "#1f2730");
+      grad.addColorStop(1, "#10141a");
+      ctx.fillStyle = grad;
+      drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 3);
+      ctx.fill();
+
+      // Cool teal top strip highlight
+      ctx.fillStyle = "rgba(111, 242, 231, 0.72)";
+      ctx.fillRect(p.x + 4, p.y, p.w - 8, 2);
+
+      // Direction indicator chevrons
+      ctx.fillStyle = "rgba(111, 242, 231, 0.65)";
+      const midY = p.y + p.h * 0.55;
+      const cx = p.x + p.w * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + p.dir * 7, midY);
+      ctx.lineTo(cx - p.dir * 3, midY - 3.2);
+      ctx.lineTo(cx - p.dir * 3, midY + 3.2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Brass clamp caps
+      ctx.fillStyle = "#c9944c";
+      ctx.fillRect(p.x, p.y, 6, p.h);
+      ctx.fillRect(p.x + p.w - 6, p.y, 6, p.h);
     } else if (p.state === "broken") {
       // Faint recharging wireframe ghost
       const progress = Math.max(0, Math.min(1, 1 - p.respawnTimer / 2.8));
