@@ -52,12 +52,21 @@ let embers = [];
 
 const player = {
   x: WIDTH / 2,
-  y: DECK_Y - 22,
-  width: 48,
-  height: 38,
-  speed: 440,
+  y: DECK_Y - 26,
+  width: 34,
+  height: 52,
+  feetOffset: 26,
+  speed: 320,
   vx: 0,
-  tilt: 0,
+  vy: 0,
+  gravity: 1380,
+  jumpVelocity: -560,
+  grounded: true,
+  facing: 1,
+  animState: "idle",
+  animTime: 0,
+  squashX: 1,
+  squashY: 1,
 };
 
 // Offscreen static backdrop cache (wall panels, heavy beams, ceiling vault)
@@ -460,8 +469,15 @@ function resetGame() {
   particles = [];
   embers = [];
   player.x = WIDTH / 2;
+  player.y = DECK_Y - player.feetOffset;
   player.vx = 0;
-  player.tilt = 0;
+  player.vy = 0;
+  player.grounded = true;
+  player.facing = 1;
+  player.animState = "idle";
+  player.animTime = 0;
+  player.squashX = 1;
+  player.squashY = 1;
   scoreElement.textContent = "0";
   coresElement.textContent = "0";
   createMotes();
@@ -686,6 +702,26 @@ function updateAmbient(delta) {
   }
 }
 
+function playJumpSound() {
+  playTone(190, 0.14, "triangle", 0.028, 390);
+}
+
+function playLandSound() {
+  playTone(115, 0.09, "sine", 0.025, 62);
+}
+
+function tryJump() {
+  if (state !== "playing" || !player.grounded) return;
+  player.vy = player.jumpVelocity;
+  player.grounded = false;
+  player.animState = "jumping";
+  player.animTime = 0;
+  player.squashX = 0.84;
+  player.squashY = 1.18;
+  createBurst(player.x, DECK_Y - 2, "#6ff2e7", 7, 0.55);
+  playJumpSound();
+}
+
 function updateGameplay(delta) {
   elapsed += delta;
   spawnTimer -= delta;
@@ -695,26 +731,63 @@ function updateGameplay(delta) {
   if (keys.has("ArrowLeft") || keys.has("a")) dir -= 1;
   if (keys.has("ArrowRight") || keys.has("d")) dir += 1;
 
+  if (dir !== 0) {
+    player.facing = dir;
+  }
+
   const targetVx = dir * player.speed;
-  player.vx += (targetVx - player.vx) * Math.min(1, delta * 18);
+  const accel = player.grounded ? 18 : 11;
+  player.vx += (targetVx - player.vx) * Math.min(1, delta * accel);
   player.x += player.vx * delta;
   player.x = Math.max(
     ARENA_LEFT + player.width / 2,
     Math.min(ARENA_RIGHT - player.width / 2, player.x)
   );
-  player.tilt += ((player.vx / player.speed) * 0.16 - player.tilt) * Math.min(1, delta * 14);
 
-  // Subtle thruster ionization sparks while traversing gantry
-  if (Math.abs(player.vx) > 65 && Math.random() < delta * 24) {
-    const exhaustX = player.x - Math.sign(player.vx) * 20;
+  // Jump & gravity physics
+  if (!player.grounded) {
+    player.vy += player.gravity * delta;
+    player.y += player.vy * delta;
+    if (player.y >= DECK_Y - player.feetOffset) {
+      player.y = DECK_Y - player.feetOffset;
+      player.vy = 0;
+      player.grounded = true;
+      player.squashX = 1.18;
+      player.squashY = 0.84;
+      createBurst(player.x, DECK_Y - 2, "#b5c4d1", 6, 0.4);
+      playLandSound();
+    }
+  }
+
+  // Smooth squash & stretch recovery
+  player.squashX += (1 - player.squashX) * Math.min(1, delta * 14);
+  player.squashY += (1 - player.squashY) * Math.min(1, delta * 14);
+
+  // Determine character animation state
+  let nextAnim = "idle";
+  if (!player.grounded) {
+    nextAnim = player.vy < 0 ? "jumping" : "falling";
+  } else if (Math.abs(player.vx) > 25) {
+    nextAnim = "walking";
+  }
+
+  if (nextAnim !== player.animState) {
+    player.animState = nextAnim;
+    player.animTime = 0;
+  } else {
+    player.animTime += delta;
+  }
+
+  // Subtle footstep sparks while walking briskly on the metallic gantry
+  if (player.animState === "walking" && Math.random() < delta * 14) {
     embers.push({
-      x: exhaustX + (Math.random() - 0.5) * 4,
-      y: player.y + 12,
-      vx: -player.vx * 0.15 + (Math.random() - 0.5) * 18,
-      vy: 12 + Math.random() * 20,
-      life: 0.24,
-      maxLife: 0.24,
-      size: 2,
+      x: player.x - player.facing * 8 + (Math.random() - 0.5) * 6,
+      y: DECK_Y - 2,
+      vx: -player.vx * 0.14 + (Math.random() - 0.5) * 20,
+      vy: -14 - Math.random() * 24,
+      life: 0.22,
+      maxLife: 0.22,
+      size: 1.8,
       color: "#6ff2e7",
     });
   }
@@ -1247,85 +1320,223 @@ function drawLowerMetallicDeck() {
 
 // ---------- Entities: Arc Collector Rig, Discharge Cells, Filament Ampoules ----------
 
-function drawPlayer() {
-  const hoverOffset = Math.sin(ambientTime * 4.5) * 2.2;
-  ctx.save();
-  ctx.translate(player.x, player.y + hoverOffset);
-  ctx.rotate(player.tilt);
-
-  // Cool teal repulsor glow underneath rig
-  const thrGlow = ctx.createRadialGradient(0, 18, 2, 0, 18, 26);
-  thrGlow.addColorStop(0, "rgba(110, 245, 236, 0.85)");
-  thrGlow.addColorStop(0.5, "rgba(62, 200, 195, 0.25)");
-  thrGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = thrGlow;
+function drawLimb(x1, y1, x2, y2, thickness, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = thickness;
+  ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.ellipse(0, 18, 24, 10, 0, 0, Math.PI * 2);
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+
+function drawPlayer() {
+  const t = state === "playing" ? player.animTime : ambientTime;
+  const anim = state === "playing" ? player.animState : "idle";
+
+  let bobY = 0;
+  let torsoLean = 0;
+  let leftLegAngle = 0;
+  let rightLegAngle = 0;
+  let leftKnee = 0;
+  let rightKnee = 0;
+  let leftArmAngle = 0;
+  let rightArmAngle = 0;
+  let leftElbow = -0.25;
+  let rightElbow = -0.25;
+  let headTilt = 0;
+
+  if (anim === "idle") {
+    const breath = Math.sin(t * 2.8);
+    bobY = breath * 1.6;
+    torsoLean = 0.03;
+    leftLegAngle = -0.06;
+    rightLegAngle = 0.08;
+    leftKnee = 0.06;
+    rightKnee = 0.06;
+    leftArmAngle = 0.12 + breath * 0.05;
+    rightArmAngle = -0.14 - breath * 0.05;
+    leftElbow = -0.2;
+    rightElbow = -0.25;
+    headTilt = breath * 0.03;
+  } else if (anim === "walking") {
+    const phase = t * 11.5;
+    const stride = Math.sin(phase);
+    bobY = -Math.abs(Math.cos(phase)) * 3.8;
+    torsoLean = 0.14;
+    leftLegAngle = stride * 0.62;
+    rightLegAngle = -stride * 0.62;
+    leftKnee = Math.max(0.05, -Math.cos(phase) * 0.55);
+    rightKnee = Math.max(0.05, Math.cos(phase) * 0.55);
+    leftArmAngle = -stride * 0.58;
+    rightArmAngle = stride * 0.58;
+    leftElbow = -0.45 - Math.max(0, -stride) * 0.35;
+    rightElbow = -0.45 - Math.max(0, stride) * 0.35;
+    headTilt = 0.05;
+  } else if (anim === "jumping") {
+    bobY = -2;
+    torsoLean = 0.18;
+    leftLegAngle = 0.55;
+    rightLegAngle = -0.42;
+    leftKnee = 0.72;
+    rightKnee = 0.25;
+    leftArmAngle = -1.25;
+    rightArmAngle = -0.65;
+    leftElbow = -0.35;
+    rightElbow = -0.5;
+    headTilt = -0.18;
+  } else if (anim === "falling") {
+    const flutter = Math.sin(t * 14) * 0.1;
+    bobY = 1;
+    torsoLean = -0.12;
+    leftLegAngle = 0.32 + flutter * 0.4;
+    rightLegAngle = -0.38 - flutter * 0.4;
+    leftKnee = 0.42;
+    rightKnee = 0.52;
+    leftArmAngle = -1.55 + flutter;
+    rightArmAngle = 1.15 - flutter;
+    leftElbow = -0.45;
+    rightElbow = -0.35;
+    headTilt = 0.16;
+  }
+
+  ctx.save();
+  // Anchor transform at the character's feet so squash/stretch stays grounded
+  ctx.translate(player.x, player.y + player.feetOffset);
+  ctx.scale(player.facing * player.squashX, player.squashY);
+  ctx.translate(0, -player.feetOffset + bobY);
+
+  // Subtle boot thruster glow while airborne
+  if (!player.grounded && state === "playing") {
+    const jet = ctx.createRadialGradient(0, 26, 2, 0, 28, anim === "jumping" ? 20 : 12);
+    jet.addColorStop(0, "rgba(111, 242, 231, 0.85)");
+    jet.addColorStop(1, "rgba(92, 225, 214, 0)");
+    ctx.fillStyle = jet;
+    ctx.beginPath();
+    ctx.ellipse(0, 28, anim === "jumping" ? 14 : 9, anim === "jumping" ? 10 : 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const drawLeg = (hipX, hipY, thighAngle, kneeBend, suitColor, bootColor) => {
+    const thighLen = 12;
+    const shinLen = 12;
+    const kneeX = hipX + Math.sin(thighAngle) * thighLen;
+    const kneeY = hipY + Math.cos(thighAngle) * thighLen;
+    const shinAngle = thighAngle - kneeBend;
+    const footX = kneeX + Math.sin(shinAngle) * shinLen;
+    const footY = kneeY + Math.cos(shinAngle) * shinLen;
+
+    drawLimb(hipX, hipY, kneeX, kneeY, 6.5, suitColor);
+    drawLimb(kneeX, kneeY, footX, footY, 5.8, suitColor);
+
+    // Armored metallic boot
+    ctx.fillStyle = bootColor;
+    drawRoundedRect(ctx, footX - 4, footY - 2, 10, 5.5, 2);
+    ctx.fill();
+    ctx.fillStyle = "#c9944c";
+    ctx.fillRect(footX - 3, footY + 2, 8, 1.5);
+  };
+
+  const drawArm = (shX, shY, upperAngle, elbowBend, suitColor) => {
+    const upperLen = 10;
+    const foreLen = 9;
+    const elX = shX + Math.sin(upperAngle) * upperLen;
+    const elY = shY + Math.cos(upperAngle) * upperLen;
+    const foreAngle = upperAngle - elbowBend;
+    const handX = elX + Math.sin(foreAngle) * foreLen;
+    const handY = elY + Math.cos(foreAngle) * foreLen;
+
+    drawLimb(shX, shY, elX, elY, 5.4, suitColor);
+    drawLimb(elX, elY, handX, handY, 4.8, suitColor);
+
+    // Brass glove cuff
+    ctx.fillStyle = "#c9944c";
+    ctx.beginPath();
+    ctx.arc(handX, handY, 3, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  // Back leg & back arm (slightly darker for 2D depth)
+  drawLeg(-2, 4, rightLegAngle, rightKnee, "#1f242c", "#14181e");
+  drawArm(-2, -11, rightArmAngle, rightElbow, "#222730");
+
+  // Torso group (rotates slightly with lean)
+  ctx.save();
+  ctx.translate(0, 4);
+  ctx.rotate(torsoLean);
+
+  // Backpack vacuum-tube vial (warm glowing filament on back)
+  ctx.fillStyle = "#26211c";
+  drawRoundedRect(ctx, -12, -18, 7, 16, 2);
+  ctx.fill();
+  const packGlow = 0.78 + 0.22 * Math.sin(ambientTime * 5.2);
+  ctx.fillStyle = `rgba(255, 198, 92, ${0.9 * packGlow})`;
+  drawRoundedRect(ctx, -10.5, -16, 4, 12, 1.5);
+  ctx.fill();
+  ctx.fillStyle = "#c9944c";
+  ctx.fillRect(-12, -18, 7, 2.5);
+  ctx.fillRect(-12, -4, 7, 2.5);
+
+  // Brushed gunmetal torso armor
+  const torsoGrad = ctx.createLinearGradient(-7, -18, 8, 2);
+  torsoGrad.addColorStop(0, "#414854");
+  torsoGrad.addColorStop(0.55, "#282e37");
+  torsoGrad.addColorStop(1, "#161a20");
+  ctx.fillStyle = torsoGrad;
+  drawRoundedRect(ctx, -7, -18, 14, 19, 4);
   ctx.fill();
 
-  // Twin side collector prongs (brass)
-  ctx.fillStyle = "#b58442";
-  ctx.fillRect(-24, -10, 4, 16);
-  ctx.fillRect(20, -10, 4, 16);
+  // Brass chest harness & glowing teal status core
+  ctx.fillStyle = "#c9944c";
+  ctx.fillRect(-7, -6, 14, 2.5);
+  ctx.fillStyle = "#5ce1d6";
+  ctx.beginPath();
+  ctx.arc(2.5, -11, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Helmet & glowing cool-teal glass visor
+  ctx.save();
+  ctx.translate(1, -24);
+  ctx.rotate(headTilt);
+
+  // Small brass antenna on helmet
+  ctx.strokeStyle = "#c9944c";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-4, -5);
+  ctx.lineTo(-6, -12);
+  ctx.stroke();
   ctx.fillStyle = "#6ff2e7";
   ctx.beginPath();
-  ctx.arc(-22, -11, 2.5, 0, Math.PI * 2);
-  ctx.arc(22, -11, 2.5, 0, Math.PI * 2);
+  ctx.arc(-6, -12.5, 1.6, 0, Math.PI * 2);
   ctx.fill();
 
-  // Armored brushed steel chassis hull
-  const hull = ctx.createLinearGradient(-22, -14, 22, 16);
-  hull.addColorStop(0, "#3a404a");
-  hull.addColorStop(0.45, "#232830");
-  hull.addColorStop(1, "#12151b");
-  ctx.fillStyle = hull;
+  // Helmet dome
+  const helmGrad = ctx.createRadialGradient(-2, -3, 1, 0, 0, 9);
+  helmGrad.addColorStop(0, "#505866");
+  helmGrad.addColorStop(1, "#1d222a");
+  ctx.fillStyle = helmGrad;
   ctx.beginPath();
-  ctx.moveTo(0, -19);
-  ctx.lineTo(24, 6);
-  ctx.lineTo(18, 15);
-  ctx.lineTo(-18, 15);
-  ctx.lineTo(-24, 6);
-  ctx.closePath();
+  ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Specular top hull edge
-  ctx.strokeStyle = "rgba(182, 245, 240, 0.55)";
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(-22, 5);
-  ctx.lineTo(0, -18);
-  ctx.lineTo(22, 5);
-  ctx.stroke();
-
-  // Brass wing rivets & collar trim
-  ctx.fillStyle = "#c9944c";
-  ctx.fillRect(-15, 9, 30, 3);
-
-  // Glowing cool-teal glass cockpit viewport
+  // Visor glass
   ctx.save();
   ctx.shadowColor = "#5ce1d6";
-  ctx.shadowBlur = 14;
-  const visor = ctx.createLinearGradient(-7, -10, 7, 6);
-  visor.addColorStop(0, "#d8fffc");
-  visor.addColorStop(0.45, "#5ce1d6");
-  visor.addColorStop(1, "#1b7875");
-  ctx.fillStyle = visor;
-  ctx.beginPath();
-  ctx.moveTo(0, -11);
-  ctx.lineTo(9, 4);
-  ctx.lineTo(0, 7);
-  ctx.lineTo(-9, 4);
-  ctx.closePath();
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = "#5ce1d6";
+  drawRoundedRect(ctx, 0.5, -3.5, 7.5, 6.2, 2.5);
   ctx.fill();
+  ctx.fillStyle = "#e2fffd";
+  ctx.fillRect(2, -2.2, 3.8, 1.6);
   ctx.restore();
 
-  // Lower repulsor nozzle pods
-  ctx.fillStyle = "#181b21";
-  ctx.fillRect(-14, 14, 8, 5);
-  ctx.fillRect(6, 14, 8, 5);
-  ctx.fillStyle = "#8bf7ee";
-  ctx.fillRect(-12, 18, 4, 2);
-  ctx.fillRect(8, 18, 4, 2);
+  ctx.restore();
+  ctx.restore();
+
+  // Front leg & front arm
+  drawLeg(2, 4, leftLegAngle, leftKnee, "#323945", "#1c2129");
+  drawArm(2, -11, leftArmAngle, leftElbow, "#39414f");
 
   ctx.restore();
 }
@@ -1578,7 +1789,7 @@ function loop(time) {
 
 window.addEventListener("keydown", (event) => {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  if (["ArrowLeft", "ArrowRight", "a", "d", "p", " ", "Enter"].includes(key)) {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "a", "d", "w", "p", " ", "Enter"].includes(key)) {
     event.preventDefault();
   }
   if (key === "p" && (state === "playing" || state === "paused")) {
@@ -1586,6 +1797,8 @@ window.addEventListener("keydown", (event) => {
   } else if ((key === "Enter" || key === " ") && state !== "playing") {
     if (state === "paused") togglePause();
     else startGame();
+  } else if (state === "playing" && (key === "w" || key === "ArrowUp" || key === " ")) {
+    tryJump();
   } else {
     keys.add(key);
   }
